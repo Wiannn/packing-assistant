@@ -1449,7 +1449,10 @@ class Packer {
         const l = num(cells[cmap.d]), w = num(cells[cmap.w]), h = num(cells[cmap.h]);
         if (!(l > 0 && w > 0 && h > 0)) return; // 表头/说明行
         const q = cmap.qty != null ? parseInt(cells[cmap.qty], 10) : 1;
-        const gw = cmap.gw != null ? num(cells[cmap.gw]) : 0;
+        // 毛重：优先取「G.W.」列；该列空时退到紧邻左边一列（不少表格把重量填在 G.W. 左边那列，
+        // 例如本表的 No. 列里其实是 410/700/5500 这种重量值）。只接受纯数字，避免拿到料号。
+        let gw = cmap.gw != null ? num(cells[cmap.gw]) : NaN;
+        if (!(gw > 0) && cmap.gw != null && cmap.gw > 0 && isNum(cells[cmap.gw - 1])) gw = num(cells[cmap.gw - 1]);
         const row = {
           line: idx + 1, name: (cmap.no != null ? cells[cmap.no] : cells[0]) || ('货物' + (rows.length + 1)),
           category: '纸箱', l, w, h, innerD: 0, qty: (isFinite(q) && q > 0) ? q : 1,
