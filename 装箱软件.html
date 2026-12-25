@@ -74,6 +74,14 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
 #bulkPreviewBox tr.err td { background: #ffece8; color: #cb2634; }
 #bulkPreviewBox tr.warn td { background: #fff7e8; }
 #bulkResult { margin-top: 4px; }
+/* 多柜方案：柜号标签 + 每柜汇总 */
+.plan-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.plan-tab { padding: 4px 8px; }
+.plan-tab.active { background: #165dff; color: #fff; border-color: #165dff; }
+.plan-tab-sub { font-size: 10px; opacity: .8; margin-left: 4px; }
+.plan-row { display: flex; gap: 6px; justify-content: space-between; padding: 2px 4px; border-radius: 3px; }
+.plan-row.cur { background: #f2f7ff; }
+.plan-total { margin-bottom: 4px; }
 /* 清单管理弹层 */
 #listModal { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; }
 #listModal.show { display: flex; }
@@ -147,8 +155,10 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
         <button id="bulkImport" class="btn">批量录入</button>
         <button id="saveCargo" class="btn">保存清单</button>
         <button id="autoPack" class="btn primary">自动装箱</button>
+        <button id="multiPack" class="btn">算最少柜数</button>
         <button id="clearBox" class="btn">清空装箱</button>
       </div>
+      <div id="planStatus" class="hint"></div>
       <div id="bulkPanel" style="display:none">
         <div class="row btns" style="margin-bottom:6px">
           <button id="ocrPick" class="btn">识别图片表格</button>
@@ -188,6 +198,12 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
     <section class="block">
       <h2>统计</h2>
       <div id="stats" class="stats">未装箱</div>
+    </section>
+    <section class="block" id="multiWrap" style="display:none">
+      <h2>多柜方案</h2>
+      <div id="planTabs" class="plan-tabs"></div>
+      <div id="planSummary" class="stats" style="margin-top:6px"></div>
+      <p class="hint">点柜号切换查看该柜的 3D 布局；「导出照片」「导出方案」都只针对当前这一柜。</p>
     </section>
     <section class="block">
       <h2>逐步装车指引</h2>
@@ -345,9 +361,11 @@ class Packer {
   *packAllSteps(items) {
     this._evals = 0; // 候选位评估计数，用于安全预算兜底
     this._t0 = Date.now();
-    // 展开成单件实例
+    // 展开成单件实例。注意：已展开过的单件（带 instanceId）不能再按 qty 复制，
+    // 否则多柜计算把"上一柜装剩的单件"喂进来时会被整批放大（几百件变成上万件）
     const flat = [];
     for (const it of items) {
+      if (it.instanceId) { flat.push(it); continue; }
       for (let i = 0; i < (it.qty || 1); i++) flat.push({ ...it, instanceId: it.id + '-' + i });
     }
 
@@ -685,6 +703,10 @@ class Packer {
     if (Date.now() - this._t0 > this.maxPackMs) return null; // 耗时兜底：避免超大清单冻住浏览器
     const orients = this.getOrientations(it);
     const L = this.L, W = this.W, H = this.H, h = it.h;
+    // 朝向优先：按"该朝向下整层能排多少件"降序。否则为了贴深处端面会选中
+    // 侧向更宽的朝向（例如 235 宽的箱里横放 125，只能排 1 列），白白浪费一半箱宽。
+    const capOfOrient = o => Math.floor(L / o.l) * Math.floor(W / o.w);
+    if (orients.length > 1) orients.sort((a, b) => capOfOrient(b) - capOfOrient(a));
     let maxL = orients[0].l, maxW = orients[0].w;
     for (const o of orients) { if (o.l > maxL) maxL = o.l; if (o.w > maxW) maxW = o.w; }
     const ySet = new Set([0]);
@@ -757,10 +779,13 @@ class Packer {
     } else {
       for (const lyr of layers) for (const x of [...lyr.xs].sort((a, b) => b - a)) order.push([lyr, x]);
     }
-    for (const [lyr, x] of order) {
-      for (const z of lyr.zs) {
-        for (const o of orients) {
-          if (x + o.l > L + 1e-6 || lyr.y + o.h > H + 1e-6 || z + o.w > W + 1e-6) continue;
+    // 朝向在外层、位置在内层：优先用"整层能排更多件"的朝向把位置试满，
+    // 只有该朝向真的放不下时才退化到次优朝向（避免为了多贴几厘米深处而丢掉一整列）。
+    for (const o of orients) {
+      for (const [lyr, x] of order) {
+        if (x + o.l > L + 1e-6 || lyr.y + o.h > H + 1e-6) continue;
+        for (const z of lyr.zs) {
+          if (z + o.w > W + 1e-6) continue;
           this._evals++;
           // 候选位变多后单次探测可能很长：每 1024 次评估校准一次耗时，保证"快速出结果"不超预算太多
           if ((this._evals & 1023) === 0 && Date.now() - this._t0 > this.maxPackMs) return null;
@@ -785,6 +810,7 @@ class Packer {
     // 承重等级：A 能叠在 B 上 ⟺ level(B) >= level(A)；地面可放任何货物
     // 托盘=2 < 木箱=3：托盘可叠在木箱上，木箱不能叠在托盘上
     catLevel: { '纸箱': 1, '托盘': 2, '木箱': 3, '导轨': 4 },
+    plans: null, activePlan: 0, planRest: [],
   };
   // 货物/类别的承重等级；未识别类别默认 1（最轻）
   function levelOfCat(cat) { return state.catLevel[cat] ?? 1; }
@@ -896,6 +922,8 @@ class Packer {
   }
   function buildContainer() {
     cancelBgPack(); // 箱型变了，基于旧尺寸的后台精算结果必须作废，否则会把 40HC 的布局套到 20GP 上
+    // 手动换箱型/套用预设后，原来的多柜方案（各柜柜型固定）不再成立
+    if (!state.applyingPlan) clearPlans();
     if (grid) scene.remove(grid);
     if (containerMesh) scene.remove(containerMesh);
     const { L, W, H } = state.container;
@@ -1981,7 +2009,7 @@ class Packer {
     const defs = allDefs.filter(d => d.enabled !== false);
     if (defs.length === 0) { alert('没有勾选"显示"的货物，无法装箱'); return; }
     state.importHint = false; // 重新装箱后不再提示"这是文件里的旧布局"
-    cancelBgPack();
+    cancelBgPack(); cancelBgMulti(); clearPlans();
     // ===== 第一阶段：小预算快速算出结果，立即渲染（点击后马上有反馈，界面即刻可用）=====
     const tPack0 = Date.now();
     const fast = new Packer(state.container.L, state.container.W, state.container.H, levelOfItem);
@@ -2044,8 +2072,225 @@ class Packer {
     const shown = bgPackStatus;
     setTimeout(() => { if (bgPackStatus === shown) { bgPackStatus = ''; refreshUI(); } }, 8000);
   }
+  // ===== 多柜方案：算"最少装几个柜" =====
+  // 思路：整柜贪心（装满一柜，剩余进下一柜），分别按「当前柜型」和「最大预设柜型」各算一遍，
+  //       取柜数少的（柜数相同用当前柜型）；末柜若剩余能装进更小的柜型就换小柜；
+  //       最后把末柜货物回填进前面柜子的空隙，末柜空了就少一柜。
+  const MULTI_MS = 4000; // 每柜计算预算，超出会把余货推到下一柜
+  let bgMulti = null;
+  function sameDims(a, b) {
+    return Math.round(a.L) === Math.round(b.L) && Math.round(a.W) === Math.round(b.W) && Math.round(a.H) === Math.round(b.H);
+  }
+  function boxVol(t) { return t.L * t.W * t.H; }
+  // 清单行带 qty；装箱展开后的单件带 instanceId（qty 字段会残留，不能再用），按 1 件计
+  function unitQty(x) { return x.instanceId ? 1 : (x.qty || 1); }
+  function itemsCount(list) { return list.reduce((s, d) => s + unitQty(d), 0); }
+  function itemsVol(list) { return list.reduce((s, d) => s + d.l * d.w * d.h * unitQty(d), 0); }
+  // 可用柜型：所有预设 + 当前尺寸（不在预设里时并入），按容积降序
+  function planTypes() {
+    const map = new Map();
+    const add = t => map.set(`${Math.round(t.L)}x${Math.round(t.W)}x${Math.round(t.H)}`, t);
+    containerPresets.forEach(p => add({ name: p.name, L: p.L, W: p.W, H: p.H, usable: p.usable }));
+    const cur = findPreset(state.container.L, state.container.W, state.container.H);
+    add(cur ? { name: cur.name, L: cur.L, W: cur.W, H: cur.H, usable: cur.usable }
+            : { name: `${state.container.L}×${state.container.W}×${state.container.H}`, ...state.container, usable: null });
+    return [...map.values()].sort((a, b) => boxVol(b) - boxVol(a));
+  }
+  function cancelBgMulti() {
+    if (bgMulti) bgMulti.cancel = true;
+    bgMulti = null;
+    $('multiPack').disabled = false;
+  }
+  function clearPlans() {
+    if (!state.plans) return;
+    state.plans = null; state.activePlan = 0; state.planRest = [];
+    renderPlanTabs();
+  }
+  function* packOneSteps(type, defs) {
+    const pk = new Packer(type.L, type.W, type.H, levelOfItem, { maxCandidates: 12000000, maxPackMs: MULTI_MS });
+    const res = yield* pk.packAllSteps(defs);
+    return { pk, res };
+  }
+  // 用某个主柜型做整柜贪心
+  function* planScenarioSteps(defs, work, types, info) {
+    let rest = defs.slice();
+    const plan = [];
+    let guard = 0;
+    while (rest.length && guard++ < 60) {
+      const remVol = itemsVol(rest);
+      let chosen = null, out = null;
+      // 剩余货能装进更小的柜子时先试小柜（由大到小最多试两个）：柜数不变但更省、更好装
+      const smalls = types.filter(t => !sameDims(t, work) && boxVol(t) < boxVol(work) && boxVol(t) >= remVol)
+        .sort((a, b) => boxVol(b) - boxVol(a));
+      for (const t of smalls.slice(0, 2)) {
+        info.msg = `试算 ${t.name} 能否装下剩余 ${itemsCount(rest)} 件…`;
+        yield;
+        const r = yield* packOneSteps(t, rest);
+        if (!r.res.unplaced.length) { chosen = t; out = r; break; }
+      }
+      if (!out) {
+        info.msg = `正在装第 ${plan.length + 1} 柜（${work.name}，待装 ${itemsCount(rest)} 件）…`;
+        yield;
+        chosen = work; out = yield* packOneSteps(work, rest);
+      }
+      if (!out.res.placed.length) break; // 一件都放不进：剩下的就是装不进去的
+      plan.push({ type: chosen, placed: out.res.placed, unplaced: [], pk: out.pk });
+      rest = out.res.unplaced;
+      info.msg = `第 ${plan.length} 柜（${chosen.name}）装入 ${out.res.placed.length} 件`;
+      yield;
+    }
+    return { plan, rest };
+  }
+  // 末柜回填：把最后一柜的货逐件塞进前面柜子的空隙；末柜空了就少一柜
+  // 做成生成器：每试一件就 yield 一次，避免几百件时长时间占住主线程
+  function* tightenPlanSteps(plan, info) {
+    for (let last = plan.length - 1; last >= 1; last--) {
+      const tail = plan[last];
+      const dests = plan.slice(0, last).map(c => ({
+        c,
+        boxes: c.placed.map(p => ({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, level: levelOfItem({ category: p.category }) }))
+      }));
+      const stay = [];
+      let movedN = 0;
+      for (const p of tail.placed) {
+        yield;
+        info.msg = `收紧柜数：正在把柜${last + 1}的货回填到前面几柜…（已回填 ${movedN} 件）`;
+        // 上面还压着货的不能抽走，否则会把上层抽空
+        const onTop = tail.placed.some(q => q !== p && Math.abs(q.y - (p.y + p.h)) < 1e-6 &&
+          Math.min(q.x + q.l, p.x + p.l) - Math.max(q.x, p.x) > 1e-6 &&
+          Math.min(q.z + q.w, p.z + p.w) - Math.max(q.z, p.z) > 1e-6);
+        if (onTop) { stay.push(p); continue; }
+        const it = { l: p.l, w: p.w, h: p.h, isCylinder: p.isCylinder, innerD: p.innerD, category: p.category };
+        const lv = levelOfItem(it);
+        let moved = false;
+        for (const d of dests) {
+          const pk = d.c.pk;
+          pk.maxPackMs = 800; pk._t0 = Date.now(); pk._evals = 0;
+          const hit = pk._findFillPos(it, d.boxes, lv);
+          if (!hit) continue;
+          const np = { ...p, x: hit.p.x, y: hit.p.y, z: hit.p.z, l: hit.o.l, w: hit.o.w, h: hit.o.h };
+          d.boxes.push({ x: np.x, y: np.y, z: np.z, l: np.l, w: np.w, h: np.h, level: lv });
+          d.c.placed.push(np);
+          moved = true; movedN++; break;
+        }
+        if (!moved) stay.push(p);
+      }
+      if (!stay.length) { plan.splice(last, 1); continue; }
+      if (movedN === 0) break;
+      tail.placed = stay;
+    }
+    return plan;
+  }
+  function* multiPlanSteps(defs, info) {
+    const types = planTypes();
+    const cur = types.find(t => sameDims(t, state.container)) || { name: '当前柜型', ...state.container, usable: null };
+    const works = [cur];
+    const big = types[0];
+    // 只有"换大柜确实可能少一柜"时才多算一遍，避免无谓翻倍耗时
+    const totalVol = itemsVol(defs);
+    if (big && !sameDims(big, cur) &&
+        Math.ceil(totalVol / (boxVol(big) * 0.9)) < Math.ceil(totalVol / (boxVol(cur) * 0.9))) works.push(big);
+    let best = null;
+    for (const w of works) {
+      info.msg = `按主柜型 ${w.name} 计算…`;
+      yield;
+      const r = yield* planScenarioSteps(defs, w, types, info);
+      yield* tightenPlanSteps(r.plan, info);
+      if (!best || r.plan.length < best.plan.length) best = { plan: r.plan, rest: r.rest, work: w };
+    }
+    return best;
+  }
+  function driveBgMulti(task) {
+    if (task.cancel || bgMulti !== task) return;
+    const t0 = performance.now();
+    let r;
+    try {
+      do { r = task.gen.next(); } while (!r.done && performance.now() - t0 < 30);
+    } catch (err) {
+      console.warn('多柜计算异常', err);
+      bgMulti = null;
+      $('multiPack').disabled = false;
+      $('planStatus').textContent = '计算失败：' + (err && err.message ? err.message : err);
+      return;
+    }
+    $('planStatus').textContent = task.info.msg || '计算中…';
+    if (task.cancel || bgMulti !== task) return;
+    if (!r.done) { setTimeout(() => driveBgMulti(task), 0); return; }
+    bgMulti = null;
+    $('multiPack').disabled = false;
+    const best = r.value;
+    if (!best || !best.plan.length) {
+      $('planStatus').textContent = '没有能装进柜里的货物，请检查尺寸是否超过柜内空间';
+      return;
+    }
+    state.plans = best.plan.map((c, i) => ({ type: c.type, placed: c.placed, unplaced: [], name: `柜${i + 1}` }));
+    state.planRest = best.rest || [];
+    const restN = itemsCount(state.planRest);
+    $('planStatus').textContent = `共需 ${state.plans.length} 柜` + (restN ? `，另有 ${restN} 件装不进任何柜（见最后一柜右侧）` : '');
+    switchPlan(0, true);
+  }
+  // 切换某个柜：把当前柜的手动改动写回快照，再载入目标柜
+  function switchPlan(i, skipSave) {
+    if (!state.plans || !state.plans[i]) return;
+    if (!skipSave && state.plans[state.activePlan]) {
+      state.plans[state.activePlan].placed = state.placed;
+      state.plans[state.activePlan].unplaced = state.unplaced || [];
+    }
+    const pl = state.plans[i];
+    state.activePlan = i;
+    state.applyingPlan = true;
+    state.container = { L: pl.type.L, W: pl.type.W, H: pl.type.H };
+    $('cW').value = pl.type.L; $('cD').value = pl.type.W; $('cH').value = pl.type.H;
+    state.placed = pl.placed;
+    state.unplaced = (i === state.plans.length - 1) ? (state.planRest || []) : [];
+    state.stepIndex = state.placed.length;
+    buildContainer();
+    state.applyingPlan = false;
+    syncMeshesFromPlaced();
+    renderUnplaced(state.unplaced);
+    setDragMode(state.mode === 'manual');
+    renderPlanTabs();
+    refreshUI();
+  }
+  function renderPlanTabs() {
+    const wrap = $('multiWrap');
+    if (!wrap) return;
+    if (!state.plans) {
+      wrap.style.display = 'none';
+      $('planTabs').innerHTML = ''; $('planSummary').innerHTML = '';
+      return;
+    }
+    wrap.style.display = '';
+    $('planTabs').innerHTML = state.plans.map((p, i) =>
+      `<button class="btn plan-tab${i === state.activePlan ? ' active' : ''}" data-i="${i}">柜${i + 1}<span class="plan-tab-sub">${p.type.name}</span></button>`).join('');
+    $('planTabs').querySelectorAll('.plan-tab').forEach(b => b.onclick = () => switchPlan(+b.dataset.i));
+    const rows = state.plans.map((p, i) => {
+      const vol = boxVol(p.type);
+      const used = p.placed.reduce((s, q) => s + q.l * q.w * q.h, 0);
+      return `<div class="plan-row${i === state.activePlan ? ' cur' : ''}"><span><b>柜${i + 1}</b> ${p.type.name}</span><span>${p.placed.length} 件 · ${(used / 1e6).toFixed(2)}/${(vol / 1e6).toFixed(2)} m³ · ${(used / vol * 100).toFixed(0)}%</span></div>`;
+    }).join('');
+    const mix = {};
+    state.plans.forEach(p => { mix[p.type.name] = (mix[p.type.name] || 0) + 1; });
+    const mixTxt = Object.entries(mix).map(([n, c]) => `${n}×${c}`).join(' + ');
+    const restN = itemsCount(state.planRest || []);
+    $('planSummary').innerHTML = `<div class="plan-total">最少 <b>${state.plans.length}</b> 柜：${mixTxt}</div>${rows}` +
+      (restN ? `<div style="color:#f53f3f">另有 ${restN} 件装不进任何柜</div>` : '');
+  }
+  $('multiPack').onclick = () => {
+    const defs = readCargoRows().filter(d => d.enabled !== false);
+    if (!defs.length) { alert('没有勾选"显示"的货物，无法计算'); return; }
+    cancelBgPack(); cancelBgMulti();
+    clearPlans();
+    const info = { msg: '准备中…' };
+    $('multiPack').disabled = true;
+    $('planStatus').textContent = info.msg;
+    const task = { gen: multiPlanSteps(defs, info), info, cancel: false };
+    bgMulti = task;
+    setTimeout(() => driveBgMulti(task), 0);
+  };
+
   $('clearBox').onclick = () => {
-    cancelBgPack();
+    cancelBgPack(); cancelBgMulti(); clearPlans();
     state.placed = []; state.stepIndex = 0;
     for (const m of meshByInst.values()) scene.remove(m);
     meshByInst.clear();
@@ -2141,6 +2386,7 @@ class Packer {
     }
     if (bgPackStatus) statsHtml += `<br><span style="color:#165dff">${bgPackStatus}</span>`;
     if (state.importHint) statsHtml += `<br><span style="color:#ff7d00">已载入方案文件中的布局；点「自动装箱」可按防偏载规则（前后 + 左右居中）重新排列</span>`;
+    if (state.plans) statsHtml += `<br><span style="color:#165dff">多柜方案：当前显示 柜${state.activePlan + 1} / 共 ${state.plans.length} 柜（${state.plans[state.activePlan].type.name}）</span>`;
     $('stats').innerHTML = statsHtml;
     const placedCount = {};
     state.placed.forEach(p => { placedCount[p.baseId] = (placedCount[p.baseId] || 0) + 1; });
