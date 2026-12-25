@@ -183,6 +183,12 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
       <div class="row" id="levelRules"></div>
       <p class="hint">规则：货物 A 能叠在货物 B 上 ⟺ B 的承重等级 ≥ A 的等级；地面可放任何货物。<br>默认：纸箱=1，托盘=2，木箱=3，导轨=4 → 纸箱可叠所有；托盘可叠托盘/木箱/导轨；木箱可叠木箱/导轨（木箱不能叠在托盘上）；导轨只能落地或叠导轨。</p>
     </section>
+    <section class="block" id="multiWrap" style="display:none">
+      <h2>多柜方案</h2>
+      <div id="planTabs" class="plan-tabs"></div>
+      <div id="planSummary" class="stats" style="margin-top:6px"></div>
+      <p class="hint">点柜号切换查看该柜的 3D 布局；「导出照片」「导出方案」都只针对当前这一柜。</p>
+    </section>
     <section class="block">
       <h2>模式</h2>
       <div class="row">
@@ -198,12 +204,6 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
     <section class="block">
       <h2>统计</h2>
       <div id="stats" class="stats">未装箱</div>
-    </section>
-    <section class="block" id="multiWrap" style="display:none">
-      <h2>多柜方案</h2>
-      <div id="planTabs" class="plan-tabs"></div>
-      <div id="planSummary" class="stats" style="margin-top:6px"></div>
-      <p class="hint">点柜号切换查看该柜的 3D 布局；「导出照片」「导出方案」都只针对当前这一柜。</p>
     </section>
     <section class="block">
       <h2>逐步装车指引</h2>
