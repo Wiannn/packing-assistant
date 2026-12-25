@@ -44,6 +44,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
 #cargoTable col.c-qty { min-width: 36px; }
 #cargoTable col.c-color { min-width: 34px; }
 #cargoTable col.c-chk { min-width: 38px; }
+#cargoTable col.c-wt { min-width: 50px; }
 #cargoTable col.c-del { width: 30px; min-width: 30px; }
 .chk-cell { text-align: center; vertical-align: middle; }
 .chk-cell input[type=checkbox] { width: auto; }
@@ -145,9 +146,9 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
       <table id="cargoTable">
         <colgroup>
           <col class="c-chk"><col class="c-name"><col class="c-cat"><col class="c-dim"><col class="c-dim"><col class="c-dim">
-          <col class="c-qty"><col class="c-color"><col class="c-chk"><col class="c-chk"><col class="c-del">
+          <col class="c-qty"><col class="c-color"><col class="c-chk"><col class="c-chk"><col class="c-wt"><col class="c-del">
         </colgroup>
-        <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th>必装</th><th>圆柱</th><th></th></tr></thead>
+        <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th>必装</th><th>圆柱</th><th>毛重(kg)</th><th></th></tr></thead>
         <tbody id="cargoBody"></tbody>
       </table>
       <div class="row btns">
@@ -1332,12 +1333,13 @@ class Packer {
       const color = inputs[7].value;
       const mustLoad = inputs[8].checked;
       const isCylinder = inputs[9].checked;
+      const weight = Math.max(0, +((inputs[10] || {}).value) || 0); // 毛重(kg)，留空按 0
       // 圆柱货物：长=外径、宽=内径（可留空=实心）。装箱占地一律按外径×外径，
       // 内径只用于 3D 镂空渲染，不参与碰撞/支撑计算
       const innerD = isCylinder && wIn > 0 && wIn < lIn ? wIn : 0;
       const l = lIn, w = isCylinder ? lIn : wIn;
       const ok = isCylinder ? (l > 0 && h > 0) : (l > 0 && w > 0 && h > 0);
-      if (ok) defs.push({ id: tr.dataset.id, name, category, l, w, h, innerD, qty, color, isCylinder, mustLoad, enabled });
+      if (ok) defs.push({ id: tr.dataset.id, name, category, l, w, h, innerD, qty, color, isCylinder, mustLoad, enabled, weight });
     });
     state.cargoDef = defs; return defs;
   }
@@ -1362,7 +1364,7 @@ class Packer {
     const mustChk = def.mustLoad ? 'checked' : '';
     // 圆柱回填：宽列显示内径（没有内径则留空，表示实心）
     const wInit = def.isCylinder ? (def.innerD || '') : (def.w || '');
-    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="color" value="${c}"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><button class="btn" data-act="del">×</button></td>`;
+    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="color" value="${c}"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><input type="number" value="${def.weight || 0}" min="0" title="单件毛重(kg)，可不填=0"></td><td><button class="btn" data-act="del">×</button></td>`;
     tr.querySelector('[data-act=del]').onclick = () => { tr.remove(); scheduleAutoSave(); };
     // 名称输入框根据内容自动调整宽度（紧贴内容，不占多余空间）
     const nameIn = tr.querySelector('.name-input');
@@ -1403,10 +1405,32 @@ class Packer {
       .trim();
   }
   function parseFlag(v) { return /^(是|有|y|yes|true|1|√|✓)$/i.test(normCell(v)); }
+  // 表头识别：按 Pack. No / Dimension(cm) / W / H / QTY / G.W. 这些表头确定各列位置。
+  // Excel 里夹着 Parts No、Description、Specification、N.W.、Remark 等无关列也能正确取数。
+  function detectBulkColumns(lines) {
+    const map = { no: null, d: null, w: null, h: null, qty: null, gw: null };
+    lines.forEach(raw => {
+      const cells = (raw.includes('\t') ? raw.split('\t') : raw.split(/[,，;；|]+/)).map(normCell);
+      cells.forEach((c, i) => {
+        if (!c) return;
+        if (map.no == null && /^(pack\.?\s*no\.?|pack|序号|编号|货物名称|名称)$/i.test(c)) map.no = i;
+        if (map.d == null && /^(dimension.*|depth|d)$/i.test(c)) map.d = i;
+        if (map.w == null && /^(width|w)$/i.test(c)) map.w = i;
+        if (map.h == null && /^(height|h)$/i.test(c)) map.h = i;
+        if (map.qty == null && /^(qty\.?|quantity|数量|件数)$/i.test(c)) map.qty = i;
+        if (map.gw == null && /^(g\.?\s*w\.?|gross\s*weight|毛重)$/i.test(c)) map.gw = i;
+      });
+    });
+    // 只有 "Dimension(cm)" + 子表头 W/H 时，D 取 W 左边一列
+    if (map.d == null && map.w != null && map.w > 0) map.d = map.w - 1;
+    return (map.w != null && map.h != null) ? map : null;
+  }
   function parseBulkText(text) {
     const rows = [];
     const isNum = v => /^\d+(\.\d+)?$/.test(String(v == null ? '' : v).trim());
-    String(text || '').split(/\r?\n/).forEach((raw, idx) => {
+    const lines = String(text || '').split(/\r?\n/);
+    const cmap = detectBulkColumns(lines);
+    lines.forEach((raw, idx) => {
       if (!raw.trim()) return;
       let cells;
       if (raw.includes('\t')) cells = raw.split('\t');
@@ -1419,21 +1443,35 @@ class Packer {
         if (sp.length >= 6 && [2, 3, 4].every(i => /^\d+(\.\d+)?$/.test(normCell(sp[i])))) cells = sp.map(normCell);
       }
       if (/^(序号|编号|no\.?|pack|名称|name|货名)/i.test(cells[0] || '')) return; // 跳过表头行
+      const num = v => { const n = parseFloat(String(v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : NaN; };
+      // ---- 有表头：按表头列位取数（支持 D/W/H 分散、夹带无关列、含 G.W. 毛重）----
+      if (cmap) {
+        const l = num(cells[cmap.d]), w = num(cells[cmap.w]), h = num(cells[cmap.h]);
+        if (!(l > 0 && w > 0 && h > 0)) return; // 表头/说明行
+        const q = cmap.qty != null ? parseInt(cells[cmap.qty], 10) : 1;
+        const gw = cmap.gw != null ? num(cells[cmap.gw]) : 0;
+        const row = {
+          line: idx + 1, name: (cmap.no != null ? cells[cmap.no] : cells[0]) || ('货物' + (rows.length + 1)),
+          category: '纸箱', l, w, h, innerD: 0, qty: (isFinite(q) && q > 0) ? q : 1,
+          weight: (isFinite(gw) && gw > 0) ? gw : 0, color: '', mustLoad: false, isCylinder: false, errs: [], warns: []
+        };
+        rows.push(row);
+        return;
+      }
       // 表头/说明行（Excel 里的 Dimension(cm) / W / H / QTY 之类）：数字不足 3 个就跳过
       if (cells.filter(isNum).length < 3) return;
-      const num = v => { const n = parseFloat(String(v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : NaN; };
       // ---- 无类别格式：Pack.No / D / W / H [/ ... / QTY] ----
       // 第 2~4 列都是数字即认定为此格式（常规格式的第 2 列是类别，不会全是数字）
       if (cells.length >= 4 && isNum(cells[1]) && isNum(cells[2]) && isNum(cells[3])) {
         const qty = (cells.length >= 5 && isNum(cells[cells.length - 1])) ? Math.max(1, parseInt(cells[cells.length - 1], 10)) : 1;
-        const row = { line: idx + 1, name: cells[0] || ('货物' + (rows.length + 1)), category: '纸箱', l: num(cells[1]), w: num(cells[2]), h: num(cells[3]), innerD: 0, qty, color: '', mustLoad: false, isCylinder: false, errs: [], warns: [] };
+        const row = { line: idx + 1, name: cells[0] || ('货物' + (rows.length + 1)), category: '纸箱', l: num(cells[1]), w: num(cells[2]), h: num(cells[3]), innerD: 0, qty, weight: 0, color: '', mustLoad: false, isCylinder: false, errs: [], warns: [] };
         if (!(row.l > 0 && row.w > 0 && row.h > 0)) row.errs.push('长宽高必须为正数');
         rows.push(row);
         return;
       }
-      const [nameRaw, catRaw, lRaw, wRaw, hRaw, qRaw, colorRaw, mustRaw, cylRaw] = cells;
+      const [nameRaw, catRaw, lRaw, wRaw, hRaw, qRaw, colorRaw, mustRaw, cylRaw, wtRaw] = cells;
       const errs = [], warns = [];
-      const row = { line: idx + 1, name: nameRaw || '', category: '纸箱', l: 0, w: 0, h: 0, innerD: 0, qty: 1, color: '', mustLoad: false, isCylinder: false, errs, warns };
+      const row = { line: idx + 1, name: nameRaw || '', category: '纸箱', l: 0, w: 0, h: 0, innerD: 0, qty: 1, weight: 0, color: '', mustLoad: false, isCylinder: false, errs, warns };
       if (!nameRaw) { errs.push('缺少名称'); row.name = '货物' + (rows.length + 1); }
       // 类别：纸箱 / 木箱 / 托盘 / 导轨
       const cr = catRaw || '';
@@ -1462,6 +1500,7 @@ class Packer {
         else warns.push('颜色「' + cRaw + '」无效，已自动配色');
       }
       row.mustLoad = parseFlag(mustRaw);
+      if (isNum(normCell(wtRaw || ''))) row.weight = Math.max(0, num(wtRaw));
       rows.push(row);
     });
     return rows;
@@ -1470,11 +1509,11 @@ class Packer {
     const box = $('bulkPreviewBox');
     if (!rows.length) { box.innerHTML = '<div class="hint">没有解析到数据行</div>'; return; }
     const good = rows.filter(r => !r.errs.length).length;
-    box.innerHTML = '<table><thead><tr><th>行</th><th>名称</th><th>类别</th><th>长/外径</th><th>宽/内径</th><th>高</th><th>数量</th><th>颜色</th><th>必装</th><th>圆柱</th><th>说明</th></tr></thead><tbody>' +
+    box.innerHTML = '<table><thead><tr><th>行</th><th>名称</th><th>类别</th><th>长/外径</th><th>宽/内径</th><th>高</th><th>数量</th><th>毛重</th><th>颜色</th><th>必装</th><th>圆柱</th><th>说明</th></tr></thead><tbody>' +
       rows.map(r => '<tr class="' + (r.errs.length ? 'err' : (r.warns.length ? 'warn' : '')) + '">' +
         '<td>' + r.line + '</td><td>' + escHtml(r.name) + '</td><td>' + escHtml(r.category) + '</td>' +
         '<td>' + (r.l || '-') + '</td><td>' + (r.isCylinder ? (r.innerD || '实心') : (r.w || '-')) + '</td>' +
-        '<td>' + (r.h || '-') + '</td><td>' + r.qty + '</td>' +
+        '<td>' + (r.h || '-') + '</td><td>' + r.qty + '</td><td>' + (r.weight > 0 ? r.weight : '-') + '</td>' +
         '<td>' + (r.color ? '<span style="display:inline-block;width:10px;height:10px;border:1px solid #999;background:' + escHtml(r.color) + '"></span>' : '自动') + '</td>' +
         '<td>' + (r.mustLoad ? '是' : '') + '</td><td>' + (r.isCylinder ? '是' : '') + '</td>' +
         '<td style="text-align:left">' + escHtml(r.errs.join('；') || r.warns.join('；') || 'OK') + '</td></tr>').join('') +
@@ -1490,7 +1529,7 @@ class Packer {
       const k = bulkKey(r);
       let g = map.get(k);
       if (!g) { g = { ...r, names: [r.name], qty: r.qty, count: 1 }; map.set(k, g); }
-      else { g.qty += r.qty; g.count++; g.names.push(r.name); }
+      else { g.qty += r.qty; g.count++; g.names.push(r.name); if (!(g.weight > 0)) g.weight = r.weight || 0; }
     }
     const out = [...map.values()];
     out.forEach(g => {
@@ -1517,7 +1556,7 @@ class Packer {
     const index = new Map(readCargoRows().map(d => [bulkKey(d), d]));
     let added = 0, merged = 0;
     rows.forEach(r => {
-      const def = { name: r.name, category: r.category, l: r.l, w: r.isCylinder ? r.l : r.w, h: r.h, innerD: r.innerD, qty: r.qty, color: r.color, mustLoad: r.mustLoad, isCylinder: r.isCylinder };
+      const def = { name: r.name, category: r.category, l: r.l, w: r.isCylinder ? r.l : r.w, h: r.h, innerD: r.innerD, qty: r.qty, weight: r.weight || 0, color: r.color, mustLoad: r.mustLoad, isCylinder: r.isCylinder };
       const dup = index.get(bulkKey(def));
       if (dup) {
         const tr = $('cargoBody').querySelector('tr[data-id="' + dup.id + '"]');
@@ -2325,10 +2364,12 @@ class Packer {
     $('planTabs').innerHTML = state.plans.map((p, i) =>
       `<button class="btn plan-tab${i === state.activePlan ? ' active' : ''}" data-i="${i}">柜${i + 1}<span class="plan-tab-sub">${p.type.name}</span></button>`).join('');
     $('planTabs').querySelectorAll('.plan-tab').forEach(b => b.onclick = () => switchPlan(+b.dataset.i));
+    const wtById = new Map(readCargoRows().map(d => [d.id, d.weight || 0]));
     const rows = state.plans.map((p, i) => {
       const vol = boxVol(p.type);
       const used = p.placed.reduce((s, q) => s + q.l * q.w * q.h, 0);
-      return `<div class="plan-row${i === state.activePlan ? ' cur' : ''}"><span><b>柜${i + 1}</b> ${p.type.name}</span><span>${p.placed.length} 件 · ${(used / 1e6).toFixed(2)}/${(vol / 1e6).toFixed(2)} m³ · ${(used / vol * 100).toFixed(0)}%</span></div>`;
+      const kg = p.placed.reduce((s, q) => s + (wtById.get(q.baseId) || 0), 0);
+      return `<div class="plan-row${i === state.activePlan ? ' cur' : ''}"><span><b>柜${i + 1}</b> ${p.type.name}</span><span>${p.placed.length} 件 · ${(used / 1e6).toFixed(2)}/${(vol / 1e6).toFixed(2)} m³ · ${(used / vol * 100).toFixed(0)}%${kg > 0 ? ' · ' + kg.toFixed(0) + ' kg' : ''}</span></div>`;
     }).join('');
     const mix = {};
     state.plans.forEach(p => { mix[p.type.name] = (mix[p.type.name] || 0) + 1; });
@@ -2352,9 +2393,11 @@ class Packer {
     }
     const totalN = state.plans.reduce((s, p) => s + p.placed.length, 0);
     const totalUsed = state.plans.reduce((s, p) => s + p.placed.reduce((t, q) => t + q.l * q.w * q.h, 0), 0);
+    const totalKg = state.plans.reduce((s, p) => s + p.placed.reduce((t, q) => t + (wtById.get(q.baseId) || 0), 0), 0);
     const allN = totalN + itemsCount(state.planRest || []);
     $('planSummary').innerHTML = `<div class="plan-total">最少 <b>${state.plans.length}</b> 柜：${mixTxt}` +
-      `<br><span class="hint" style="margin:0">已装 ${totalN} / ${allN} 件 · ${(totalUsed / 1e6).toFixed(1)} m³</span></div>${rows}${restHtml}`;
+      `<br><span class="hint" style="margin:0">已装 ${totalN} / ${allN} 件 · ${(totalUsed / 1e6).toFixed(1)} m³` +
+      (totalKg > 0 ? ` · 总毛重 ${(totalKg / 1000).toFixed(2)} t` : '') + `</span></div>${rows}${restHtml}`;
   }
   $('multiPack').onclick = () => {
     const defs = readCargoRows().filter(d => d.enabled !== false);
@@ -2459,7 +2502,11 @@ class Packer {
     const defs = (state.cargoDef.length ? state.cargoDef : readCargoRows()).filter(d => d.enabled !== false);
     // 清单体积 = 清单中所有勾选货物的总体积（含数量）
     const listVol = defs.reduce((s, d) => s + d.l * d.w * d.h * (d.qty || 1), 0);
-    let statsHtml = `容器容积：${(volC / 1e6).toFixed(2)} m³<br>实际装箱可用方：${usable != null ? usable + ' m³' : '—（自定义尺寸）'}<br>清单体积：${(listVol / 1e6).toFixed(2)} m³<br>已装箱数：${state.placed.length} 件<br>已装体积：${(used / 1e6).toFixed(2)} m³<br>空间利用率：<b>${rate}%</b>`;
+    // 毛重：清单里所有勾选货物的单件毛重 × 数量；没填按 0
+    const listKg = defs.reduce((s, d) => s + (d.weight || 0) * (d.qty || 1), 0);
+    const wtById = new Map(defs.map(d => [d.id, d.weight || 0]));
+    const placedKg = state.placed.reduce((s, p) => s + (wtById.get(p.baseId) || 0), 0);
+    let statsHtml = `容器容积：${(volC / 1e6).toFixed(2)} m³<br>实际装箱可用方：${usable != null ? usable + ' m³' : '—（自定义尺寸）'}<br>清单体积：${(listVol / 1e6).toFixed(2)} m³<br>清单毛重：${listKg.toFixed(1)} kg<br>已装箱数：${state.placed.length} 件<br>已装体积：${(used / 1e6).toFixed(2)} m³<br>已装毛重：${placedKg.toFixed(1)} kg<br>空间利用率：<b>${rate}%</b>`;
     if (state.unplaced && state.unplaced.length > 0) {
       const unplacedVol = state.unplaced.reduce((s, it) => s + it.l * it.w * it.h, 0);
       statsHtml += `<br><span style="color:#f53f3f">未装入：${state.unplaced.length} 件（${(unplacedVol / 1e6).toFixed(2)} m³），见集装箱右侧</span>`;
