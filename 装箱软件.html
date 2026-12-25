@@ -1385,6 +1385,7 @@ class Packer {
   function parseFlag(v) { return /^(是|有|y|yes|true|1|√|✓)$/i.test(normCell(v)); }
   function parseBulkText(text) {
     const rows = [];
+    const isNum = v => /^\d+(\.\d+)?$/.test(String(v == null ? '' : v).trim());
     String(text || '').split(/\r?\n/).forEach((raw, idx) => {
       if (!raw.trim()) return;
       let cells;
@@ -1397,7 +1398,19 @@ class Packer {
         const sp = raw.split(/\s+/).filter(Boolean);
         if (sp.length >= 6 && [2, 3, 4].every(i => /^\d+(\.\d+)?$/.test(normCell(sp[i])))) cells = sp.map(normCell);
       }
-      if (/^(序号|编号|no\.?|名称|name|货名)$/i.test(cells[0] || '')) return; // 跳过表头行（如 序号,类别,长,宽,高,数量）
+      if (/^(序号|编号|no\.?|pack|名称|name|货名)/i.test(cells[0] || '')) return; // 跳过表头行
+      // 表头/说明行（Excel 里的 Dimension(cm) / W / H / QTY 之类）：数字不足 3 个就跳过
+      if (cells.filter(isNum).length < 3) return;
+      const num = v => { const n = parseFloat(String(v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : NaN; };
+      // ---- 无类别格式：Pack.No / D / W / H [/ ... / QTY] ----
+      // 第 2~4 列都是数字即认定为此格式（常规格式的第 2 列是类别，不会全是数字）
+      if (cells.length >= 4 && isNum(cells[1]) && isNum(cells[2]) && isNum(cells[3])) {
+        const qty = (cells.length >= 5 && isNum(cells[cells.length - 1])) ? Math.max(1, parseInt(cells[cells.length - 1], 10)) : 1;
+        const row = { line: idx + 1, name: cells[0] || ('货物' + (rows.length + 1)), category: '纸箱', l: num(cells[1]), w: num(cells[2]), h: num(cells[3]), innerD: 0, qty, color: '', mustLoad: false, isCylinder: false, errs: [], warns: [] };
+        if (!(row.l > 0 && row.w > 0 && row.h > 0)) row.errs.push('长宽高必须为正数');
+        rows.push(row);
+        return;
+      }
       const [nameRaw, catRaw, lRaw, wRaw, hRaw, qRaw, colorRaw, mustRaw, cylRaw] = cells;
       const errs = [], warns = [];
       const row = { line: idx + 1, name: nameRaw || '', category: '纸箱', l: 0, w: 0, h: 0, innerD: 0, qty: 1, color: '', mustLoad: false, isCylinder: false, errs, warns };
@@ -1410,7 +1423,6 @@ class Packer {
       else if (/木|wood/i.test(cr)) row.category = '木箱';
       else if (/纸|carton|box|card/i.test(cr)) row.category = '纸箱';
       else { warns.push('类别「' + cr + '」未识别，按纸箱处理'); row.category = '纸箱'; }
-      const num = v => { const n = parseFloat(String(v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : NaN; };
       row.l = num(lRaw); row.w = num(wRaw); row.h = num(hRaw);
       if (!(row.l > 0)) errs.push('长(外径)必须为正数');
       if (!(row.h > 0)) errs.push('高必须为正数');
@@ -1446,24 +1458,46 @@ class Packer {
         '<td>' + (r.color ? '<span style="display:inline-block;width:10px;height:10px;border:1px solid #999;background:' + escHtml(r.color) + '"></span>' : '自动') + '</td>' +
         '<td>' + (r.mustLoad ? '是' : '') + '</td><td>' + (r.isCylinder ? '是' : '') + '</td>' +
         '<td style="text-align:left">' + escHtml(r.errs.join('；') || r.warns.join('；') || 'OK') + '</td></tr>').join('') +
-      '</tbody></table><div class="hint">共 ' + rows.length + ' 行，可写入 ' + good + ' 行' + (rows.length > good ? '，' + (rows.length - good) + ' 行有错误需修正' : '') + '</div>';
+      '</tbody></table><div class="hint">共 ' + rows.length + ' 行，可写入 ' + good + ' 行' + (rows.length > good ? '，' + (rows.length - good) + ' 行有错误需修正' : '') +
+      (good ? '；同尺寸合并后为 ' + mergeBulkRows(rows.filter(r => !r.errs.length)).length + ' 行' : '') + '</div>';
   }
-  function bulkKey(d) { return [d.name, d.category, d.l, d.h, d.isCylinder ? 1 : 0, d.isCylinder ? (d.innerD || 0) : d.w].join('|'); }
-  function writeBulkRows(rows, replace) {
-    const bad = rows.filter(r => r.errs.length);
+  // 同尺寸视为同一行：名称不参与匹配（Pack.No 每行都不同，但尺寸一样就能合并成一行）
+  function bulkKey(d) { return [d.category, d.l, d.h, d.isCylinder ? 1 : 0, d.isCylinder ? (d.innerD || 0) : d.w].join('|'); }
+  // 把解析出来的多行按规格归并：数量相加，名称写成 "首个序号~末个序号"
+  function mergeBulkRows(rows) {
+    const map = new Map();
+    for (const r of rows) {
+      const k = bulkKey(r);
+      let g = map.get(k);
+      if (!g) { g = { ...r, names: [r.name], qty: r.qty, count: 1 }; map.set(k, g); }
+      else { g.qty += r.qty; g.count++; g.names.push(r.name); }
+    }
+    const out = [...map.values()];
+    out.forEach(g => {
+      if (g.names.length > 1) {
+        const uniq = [...new Set(g.names.filter(Boolean))];
+        // "1# 等19项"：既保留首个 Pack.No，又不假装是连续编号区间
+        g.name = uniq.length > 1 ? uniq[0] + ' 等' + uniq.length + '项' : (uniq[0] || g.name);
+      }
+      delete g.names;
+    });
+    return out;
+  }
+  function writeBulkRows(rowsIn, replace) {
+    const bad = rowsIn.filter(r => r.errs.length);
     if (bad.length) {
-      renderBulkPreview(rows);
+      renderBulkPreview(rowsIn);
       $('bulkResult').textContent = '有 ' + bad.length + ' 行存在错误（红底），本次未写入任何数据，请修正后重试。';
       return;
     }
-    if (!rows.length) { $('bulkResult').textContent = '没有可写入的数据行。'; return; }
+    if (!rowsIn.length) { $('bulkResult').textContent = '没有可写入的数据行。'; return; }
     if (replace) $('cargoBody').innerHTML = '';
+    const rows = mergeBulkRows(rowsIn);
     // 一次性读取现有行做索引，避免逐行读 DOM（批量上千行时更快）
     const index = new Map(readCargoRows().map(d => [bulkKey(d), d]));
     let added = 0, merged = 0;
     rows.forEach(r => {
       const def = { name: r.name, category: r.category, l: r.l, w: r.isCylinder ? r.l : r.w, h: r.h, innerD: r.innerD, qty: r.qty, color: r.color, mustLoad: r.mustLoad, isCylinder: r.isCylinder };
-      // 与清单中已有的相同规格行合并数量（名称+类别+长+宽/内径+高+圆柱）
       const dup = index.get(bulkKey(def));
       if (dup) {
         const tr = $('cargoBody').querySelector('tr[data-id="' + dup.id + '"]');
@@ -1476,8 +1510,10 @@ class Packer {
     });
     refreshUI();
     scheduleAutoSave();
-    renderBulkPreview(rows);
-    $('bulkResult').textContent = (replace ? '已替换为 ' : '已追加 ') + rows.length + ' 行（新增 ' + added + ' 行' + (merged ? '，合并重复 ' + merged + ' 行' : '') + '）。如需按新清单重新排布，请点「自动装箱」。';
+    renderBulkPreview(rowsIn);
+    $('bulkResult').textContent = (replace ? '已替换为 ' : '已追加 ') + rows.length + ' 行' +
+      (rows.length < rowsIn.length ? '（' + rowsIn.length + ' 行同尺寸已合并）' : '') +
+      '，新增 ' + added + ' 行' + (merged ? '，与已有清单合并 ' + merged + ' 行' : '') + '。如需按新清单重新排布，请点「自动装箱」。';
   }
   $('bulkImport').onclick = () => {
     const p = $('bulkPanel');
@@ -2196,7 +2232,12 @@ class Packer {
       yield;
       const r = yield* planScenarioSteps(defs, w, types, info);
       yield* tightenPlanSteps(r.plan, info);
-      if (!best || r.plan.length < best.plan.length) best = { plan: r.plan, rest: r.rest, work: w };
+      const restN = itemsCount(r.rest);
+      // 先比"装不进去的件数"（能装完的优先），再比柜数。
+      // 否则会出现"10 个 20GP 但剩 36 件"打败"11 个 40HC 只剩 9 件"的荒唐结果。
+      if (!best || restN < best.restN || (restN === best.restN && r.plan.length < best.plan.length)) {
+        best = { plan: r.plan, rest: r.rest, restN, work: w };
+      }
     }
     return best;
   }
@@ -2273,8 +2314,27 @@ class Packer {
     state.plans.forEach(p => { mix[p.type.name] = (mix[p.type.name] || 0) + 1; });
     const mixTxt = Object.entries(mix).map(([n, c]) => `${n}×${c}`).join(' + ');
     const restN = itemsCount(state.planRest || []);
-    $('planSummary').innerHTML = `<div class="plan-total">最少 <b>${state.plans.length}</b> 柜：${mixTxt}</div>${rows}` +
-      (restN ? `<div style="color:#f53f3f">另有 ${restN} 件装不进任何柜</div>` : '');
+    let restHtml = '';
+    if (restN) {
+      // 说清"为什么装不下"：超出最大柜型的内部尺寸（高优先，其次长宽怎么转都放不进）
+      const biggest = planTypes()[0];
+      const mg = new Map();
+      (state.planRest || []).forEach(d => {
+        let why = '空间不足';
+        if (d.h > biggest.H + 1e-6) why = `超高（柜内高 ${biggest.H}）`;
+        else if (!((d.l <= biggest.L && d.w <= biggest.W) || (d.w <= biggest.L && d.l <= biggest.W))) why = `长宽超限（柜内 ${biggest.L}×${biggest.W}）`;
+        const k = `${d.l}×${d.w}×${d.h}｜${why}`;
+        mg.set(k, (mg.get(k) || 0) + unitQty(d));
+      });
+      restHtml = `<div style="color:#f53f3f;margin-top:4px">装不进任何柜：${restN} 件` +
+        [...mg.entries()].slice(0, 4).map(([k, c]) => `<br>· ${k.split('｜')[0]} ×${c} 件 → ${k.split('｜')[1]}`).join('') +
+        (mg.size > 4 ? `<br>· 另有 ${mg.size - 4} 种规格` : '') + '</div>';
+    }
+    const totalN = state.plans.reduce((s, p) => s + p.placed.length, 0);
+    const totalUsed = state.plans.reduce((s, p) => s + p.placed.reduce((t, q) => t + q.l * q.w * q.h, 0), 0);
+    const allN = totalN + itemsCount(state.planRest || []);
+    $('planSummary').innerHTML = `<div class="plan-total">最少 <b>${state.plans.length}</b> 柜：${mixTxt}` +
+      `<br><span class="hint" style="margin:0">已装 ${totalN} / ${allN} 件 · ${(totalUsed / 1e6).toFixed(1)} m³</span></div>${rows}${restHtml}`;
   }
   $('multiPack').onclick = () => {
     const defs = readCargoRows().filter(d => d.enabled !== false);
