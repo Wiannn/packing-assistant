@@ -645,6 +645,8 @@ class Packer {
       }
 
       // ---- 2) 左右居中：同规格（含旋转件）整体平移，保持并排与上下对齐 ----
+      // 注：一层只能放一列的大件，在装箱阶段已按"贴左壁/贴右壁交替"落位（_findFillPos），
+      // 这里它们的左右包围盒本身就是满宽的，居中不会改变位置。
       const clusters = new Map();
       for (let i = skip; i < boxes.length; i++) {
         const k = clusterKey(boxes[i]);
@@ -781,10 +783,28 @@ class Packer {
     }
     // 朝向在外层、位置在内层：优先用"整层能排更多件"的朝向把位置试满，
     // 只有该朝向真的放不下时才退化到次优朝向（避免为了多贴几厘米深处而丢掉一整列）。
+    // 左右贴壁交错：一层只能放一列的同规格件（如 165 宽木箱 + 235 宽柜），第 1 件贴左壁、
+    // 第 2 件贴右壁、第 3 件再贴左壁——两侧都留缝的话两边都得塞加固料，交错后每件只靠一侧。
     for (const o of orients) {
+      const acrossO = Math.floor(W / Math.max(o.w, 1e-6));
+      let zOrder = null;
+      if (this._deep && acrossO <= 1) {
+        zOrder = new Map();
+        for (const lyr of layers) {
+          let n = 0;
+          for (const u of boxes) {
+            if (Math.abs(u.y - lyr.y) > 1e-6) continue;
+            if (Math.abs(u.l - o.l) > 1e-6 || Math.abs(u.w - o.w) > 1e-6 || Math.abs(u.h - o.h) > 1e-6) continue;
+            n++;
+          }
+          const pref = (n % 2 === 0) ? 0 : (W - o.w);
+          const other = (pref === 0) ? (W - o.w) : 0;
+          zOrder.set(lyr, [pref, other, ...lyr.zs.filter(z => Math.abs(z - pref) > 1e-6 && Math.abs(z - other) > 1e-6)]);
+        }
+      }
       for (const [lyr, x] of order) {
         if (x + o.l > L + 1e-6 || lyr.y + o.h > H + 1e-6) continue;
-        for (const z of lyr.zs) {
+        for (const z of (zOrder ? zOrder.get(lyr) : lyr.zs)) {
           if (z + o.w > W + 1e-6) continue;
           this._evals++;
           // 候选位变多后单次探测可能很长：每 1024 次评估校准一次耗时，保证"快速出结果"不超预算太多
