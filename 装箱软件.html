@@ -712,7 +712,10 @@ class Packer {
     // 朝向优先：按"该朝向下整层能排多少件"降序。否则为了贴深处端面会选中
     // 侧向更宽的朝向（例如 235 宽的箱里横放 125，只能排 1 列），白白浪费一半箱宽。
     const capOfOrient = o => Math.floor(L / o.l) * Math.floor(W / o.w);
-    if (orients.length > 1) orients.sort((a, b) => capOfOrient(b) - capOfOrient(a));
+    // 容量相同则优先"宽面朝门口"的朝向：叉车进门时是叉齿跨在货宽上铲进去的，
+    // 例如 182×66 的木箱，铺 3 个 66 宽（叉齿只能夹 66 的面）不如 1 个 182 宽好铲，
+    // 两者每层容量都是 18 件，所以优先取 w 更大的朝向。
+    if (orients.length > 1) orients.sort((a, b) => (capOfOrient(b) - capOfOrient(a)) || (b.w - a.w));
     let maxL = orients[0].l, maxW = orients[0].w;
     for (const o of orients) { if (o.l > maxL) maxL = o.l; if (o.w > maxW) maxW = o.w; }
     const ySet = new Set([0]);
