@@ -497,6 +497,22 @@ class Packer {
     const groupList = [...groups.values()];
     groupList.sort((a, b) => ((b[0].mustLoad ? 1 : 0) - (a[0].mustLoad ? 1 : 0)) || ((b[0].l * b[0].w * b[0].h) - (a[0].l * a[0].w * a[0].h)));
     const remaining = groupList.flat();
+    // 左右贴壁交错只对"零星几件"的大件有意义：一柜同规格不足 7 件时才交错。
+    // 排成一长溜的窄货（如 66 宽的小箱一柜排 54 件）左右交错反而更乱，也不好加固。
+    // 件数取"这一柜实际会装几件"= min(剩余件数, 该规格一柜最多装得下的件数)，
+    // 多柜方案里同规格总共几十件、但每柜只装 3 件的情形同样能交错。
+    this._specTotal = new Map();
+    for (const it of remaining) this._specTotal.set(it.id, (this._specTotal.get(it.id) || 0) + 1);
+    this._specFit = new Map();
+    for (const it of remaining) {
+      if (this._specFit.has(it.id)) continue;
+      let cap = 0;
+      for (const o of this.getOrientations(it)) {
+        const c = Math.floor(this.L / o.l) * Math.floor(this.W / o.w) * Math.floor(this.H / o.h);
+        if (c > cap) cap = c;
+      }
+      this._specFit.set(it.id, Math.min(this._specTotal.get(it.id) || 1, cap));
+    }
     // 逐轮遍历：一轮里尽量把能放的都放进去，整轮放不动了才结束。
     // 不再"每放一件就从头重扫"——那样每装一件都要把装不下的货物重新完整探测一遍，
     // 是之前自动装箱卡死的主要来源。
@@ -795,7 +811,7 @@ class Packer {
     for (const o of orients) {
       const acrossO = Math.floor(W / Math.max(o.w, 1e-6));
       let zOrder = null;
-      if (this._deep && acrossO <= 1) {
+      if (this._deep && acrossO <= 1 && ((this._specFit && this._specFit.get(it.id)) || 1) <= 6) {
         zOrder = new Map();
         for (const lyr of layers) {
           let n = 0;
