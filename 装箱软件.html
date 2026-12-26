@@ -39,13 +39,16 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
 @keyframes rowFlash { 0%, 100% { background: transparent; } 25%, 60% { background: #ffd591; } }
 /* 名称列固定为内容宽度（不吸收多余空间），其余列按 min-width 并吸收剩余宽度 */
 #cargoTable col.c-name { width: 1px; }
-#cargoTable col.c-cat { min-width: 56px; }
-#cargoTable col.c-dim { min-width: 40px; }
-#cargoTable col.c-qty { min-width: 36px; }
-#cargoTable col.c-color { min-width: 34px; }
-#cargoTable col.c-chk { min-width: 38px; }
-#cargoTable col.c-wt { min-width: 50px; }
-#cargoTable col.c-del { width: 30px; min-width: 30px; }
+#cargoTable col.c-cat { min-width: 46px; }
+#cargoTable col.c-dim { min-width: 34px; }
+#cargoTable col.c-qty { min-width: 30px; }
+#cargoTable col.c-color { min-width: 26px; }
+#cargoTable col.c-chk { min-width: 32px; }
+#cargoTable col.c-wt { min-width: 40px; }
+#cargoTable col.c-del { width: 26px; min-width: 26px; }
+#cargoTable th, #cargoTable td { padding: 3px 1px; }
+#cargoTable .del-btn { border: none; background: transparent; color: #86909c; font-size: 14px; line-height: 1; padding: 2px; cursor: pointer; }
+#cargoTable .del-btn:hover { color: #f53f3f; }
 .chk-cell { text-align: center; vertical-align: middle; }
 .chk-cell input[type=checkbox] { width: auto; }
 .stats { font-size: 12px; color: #4e5969; line-height: 1.7; }
@@ -148,7 +151,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
           <col class="c-chk"><col class="c-name"><col class="c-cat"><col class="c-dim"><col class="c-dim"><col class="c-dim">
           <col class="c-qty"><col class="c-color"><col class="c-chk"><col class="c-chk"><col class="c-wt"><col class="c-del">
         </colgroup>
-        <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th>必装</th><th>圆柱</th><th>毛重(kg)</th><th></th></tr></thead>
+        <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th>必装</th><th>圆柱</th><th title="单件毛重(kg)，可不填">毛重</th><th></th></tr></thead>
         <tbody id="cargoBody"></tbody>
       </table>
       <div class="row btns">
@@ -1364,7 +1367,7 @@ class Packer {
     const mustChk = def.mustLoad ? 'checked' : '';
     // 圆柱回填：宽列显示内径（没有内径则留空，表示实心）
     const wInit = def.isCylinder ? (def.innerD || '') : (def.w || '');
-    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="color" value="${c}"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><input type="number" value="${def.weight || 0}" min="0" title="单件毛重(kg)，可不填=0"></td><td><button class="btn" data-act="del">×</button></td>`;
+    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="color" value="${c}"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><input type="number" value="${def.weight || 0}" min="0" title="单件毛重(kg)，可不填=0"></td><td><button class="del-btn" data-act="del" title="删除此行">×</button></td>`;
     tr.querySelector('[data-act=del]').onclick = () => { tr.remove(); scheduleAutoSave(); };
     // 名称输入框根据内容自动调整宽度（紧贴内容，不占多余空间）
     const nameIn = tr.querySelector('.name-input');
