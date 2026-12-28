@@ -169,9 +169,9 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
           <span id="ocrStatus" class="hint" style="margin-top:0"></span>
         </div>
         <input type="file" id="ocrFile" accept="image/*" multiple hidden>
-        <textarea id="bulkText" placeholder="从 Excel 直接复制粘贴，或用 Tab / 逗号 / 空格分隔。列顺序：
-名称  类别  长  宽  高  数量  颜色  必装  圆柱
-导轨  导轨  600  20  15  40"></textarea>
+        <textarea id="bulkText" placeholder="从 Excel 直接复制粘贴，或用 Tab / 逗号 / 空格分隔。列顺序（末尾毛重可不填，单位 kg）：
+名称  类别  长  宽  高  数量  颜色  必装  圆柱  毛重
+导轨  导轨  600  20  15  40  #0055FF  是  否  260"></textarea>
         <div class="row btns">
           <button id="bulkPreview" class="btn">解析预览</button>
           <button id="bulkAppend" class="btn primary">追加到清单</button>
