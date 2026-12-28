@@ -47,7 +47,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
 /* 名称列固定为内容宽度（不吸收多余空间），其余列按 min-width 并吸收剩余宽度 */
 #cargoTable col.c-name { width: 1px; }
 /* 名称列表头可拖动调宽：右侧 7px 拖拽热区，悬停/拖动显示蓝色竖线 */
-#cargoTable th.th-name { position: relative; }
+#cargoTable th.th-name, #cargoTable th.th-wt { position: relative; }
 #cargoTable .col-handle { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 2; touch-action: none; }
 #cargoTable .col-handle::after { content: ''; position: absolute; top: 2px; bottom: 2px; left: 3px; width: 1px; background: #d9dce0; }
 #cargoTable .col-handle:hover::after, #cargoTable .col-handle.dragging::after { width: 2px; left: 2px; background: #165dff; }
@@ -166,7 +166,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
           <col class="c-chk"><col class="c-name"><col class="c-cat"><col class="c-dim"><col class="c-dim"><col class="c-dim">
           <col class="c-qty"><col class="c-color"><col class="c-wt"><col class="c-chk"><col class="c-chk"><col class="c-del">
         </colgroup>
-        <thead><tr><th>显示</th><th class="th-name">名称<span class="col-handle" id="nameColHandle" title="拖动调整名称列宽，双击恢复按内容自适应"></span></th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th title="单件毛重(kg)，可不填">毛重</th><th>必装</th><th>圆柱</th><th></th></tr></thead>
+        <thead><tr><th>显示</th><th class="th-name">名称<span class="col-handle" id="nameColHandle" title="拖动调整名称列宽，双击恢复按内容自适应"></span></th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th class="th-wt" title="单件毛重(kg)，可不填">毛重<span class="col-handle" id="wtColHandle" title="拖动调整毛重列宽，双击恢复默认"></span></th><th>必装</th><th>圆柱</th><th></th></tr></thead>
         <tbody id="cargoBody"></tbody>
       </table>
       </div>
@@ -918,6 +918,7 @@ class Packer {
   }
   // 货物清单「名称」列宽：0 = 按内容自适应；用户拖动表头分隔条可固定宽度，宽度存本机
   const NAME_COL_KEY = 'name_col_w_v1';
+  const WT_COL_KEY = 'wt_col_w_v1';
   let nameFixedW = 0;
   try { const v = +localStorage.getItem(NAME_COL_KEY); if (v > 0) nameFixedW = v; } catch (e) { /* 忽略：用自适应 */ }
   const meshByInst = new Map();
@@ -1468,58 +1469,69 @@ class Packer {
     // 窗口变窄时把面板收回合法范围，保证 3D 视图不被挤没
     window.addEventListener('resize', () => setPanelWidth($('panel').getBoundingClientRect().width));
   })();
-  // ===== 货物清单「名称」列宽可拖动调整 =====
-  // px<=0 表示恢复"按内容自适应"；固定后输入框铺满单元格，宽度存本机
-  function applyNameColW(px) {
+  // ===== 货物清单列宽可拖动调整（名称 / 毛重）=====
+  // px<=0 表示恢复默认（名称列回到按内容自适应）；固定后宽度存本机
+  function applyCargoColW(kind, px) {
     const table = $('cargoTable');
     if (!table) return;
-    const col = table.querySelector('col.c-name');
-    const th = table.querySelector('th.th-name');
-    if (px > 0) {
-      table.classList.add('name-fixed');
-      if (col) col.style.width = px + 'px';
-      if (th) { th.style.width = px + 'px'; th.style.minWidth = px + 'px'; th.style.maxWidth = px + 'px'; }
-      table.querySelectorAll('.name-input').forEach(i => { i.style.width = '100%'; });
-    } else {
-      table.classList.remove('name-fixed');
-      if (col) col.style.width = '1px';
-      if (th) { th.style.width = ''; th.style.minWidth = ''; th.style.maxWidth = ''; }
-      table.querySelectorAll('tbody tr').forEach(tr => { if (tr._fitName) tr._fitName(); });
+    const cfg = kind === 'wt'
+      ? { col: 'c-wt', th: 'th-wt', def: '' }
+      : { col: 'c-name', th: 'th-name', def: '1px' };
+    const col = table.querySelector('col.' + cfg.col);
+    const th = table.querySelector('th.' + cfg.th);
+    if (col) col.style.width = px > 0 ? px + 'px' : cfg.def;
+    if (th) {
+      th.style.width = px > 0 ? px + 'px' : '';
+      th.style.minWidth = px > 0 ? px + 'px' : '';
+      th.style.maxWidth = px > 0 ? px + 'px' : '';
+    }
+    if (kind === 'name') {
+      nameFixedW = px > 0 ? px : 0;
+      table.classList.toggle('name-fixed', px > 0);
+      if (px > 0) table.querySelectorAll('.name-input').forEach(i => { i.style.width = '100%'; });
+      else table.querySelectorAll('tbody tr').forEach(tr => { if (tr._fitName) tr._fitName(); });
     }
   }
-  (function bindNameColHandle() {
-    const bar = $('nameColHandle'), table = $('cargoTable');
-    if (!bar || !table) return;
-    let dragging = false, startX = 0, startW = 0;
-    bar.addEventListener('pointerdown', e => {
-      dragging = true;
-      startX = e.clientX;
-      startW = bar.parentElement.getBoundingClientRect().width;
-      bar.classList.add('dragging');
-      try { bar.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
-      e.preventDefault(); e.stopPropagation();
-    });
-    bar.addEventListener('pointermove', e => {
-      if (!dragging) return;
-      nameFixedW = Math.max(48, Math.min(320, Math.round(startW + (e.clientX - startX))));
-      applyNameColW(nameFixedW);
-    });
-    const endDrag = e => {
-      if (!dragging) return;
-      dragging = false;
-      bar.classList.remove('dragging');
-      try { bar.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
-      try { localStorage.setItem(NAME_COL_KEY, String(nameFixedW)); } catch (err) { console.warn('保存名称列宽失败', err); }
+  (function bindCargoColHandles() {
+    // handleId=表头分隔条，key=本机存储键，kind=列标识，min/max=可拖范围
+    const bind = (handleId, key, kind, minPx, maxPx) => {
+      const bar = $(handleId);
+      if (!bar) return;
+      const s = { w: 0 };
+      try { const v = +localStorage.getItem(key); if (v > 0) s.w = v; } catch (e) { /* 忽略 */ }
+      if (s.w > 0) applyCargoColW(kind, s.w);
+      let dragging = false, startX = 0, startW = 0;
+      bar.addEventListener('pointerdown', e => {
+        dragging = true;
+        startX = e.clientX;
+        startW = bar.parentElement.getBoundingClientRect().width;
+        bar.classList.add('dragging');
+        try { bar.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+        e.preventDefault(); e.stopPropagation();
+      });
+      bar.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        s.w = Math.max(minPx, Math.min(maxPx, Math.round(startW + (e.clientX - startX))));
+        applyCargoColW(kind, s.w);
+      });
+      const endDrag = e => {
+        if (!dragging) return;
+        dragging = false;
+        bar.classList.remove('dragging');
+        try { bar.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+        try { localStorage.setItem(key, String(s.w)); } catch (err) { console.warn('保存列宽失败', err); }
+      };
+      bar.addEventListener('pointerup', endDrag);
+      bar.addEventListener('pointercancel', endDrag);
+      // 双击恢复默认宽度
+      bar.addEventListener('dblclick', () => {
+        s.w = 0;
+        applyCargoColW(kind, 0);
+        try { localStorage.removeItem(key); } catch (err) { /* 忽略 */ }
+      });
     };
-    bar.addEventListener('pointerup', endDrag);
-    bar.addEventListener('pointercancel', endDrag);
-    // 双击恢复按内容自适应
-    bar.addEventListener('dblclick', () => {
-      nameFixedW = 0;
-      applyNameColW(0);
-      try { localStorage.removeItem(NAME_COL_KEY); } catch (err) { /* 忽略 */ }
-    });
-    if (nameFixedW > 0) applyNameColW(nameFixedW);
+    bind('nameColHandle', NAME_COL_KEY, 'name', 48, 320);
+    bind('wtColHandle', WT_COL_KEY, 'wt', 30, 200);
   })();
   // 3D 视角切换
   document.querySelectorAll('.view-btn').forEach(b => b.onclick = () => setView(b.dataset.view));
