@@ -46,6 +46,13 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
 @keyframes rowFlash { 0%, 100% { background: transparent; } 25%, 60% { background: #ffd591; } }
 /* 名称列固定为内容宽度（不吸收多余空间），其余列按 min-width 并吸收剩余宽度 */
 #cargoTable col.c-name { width: 1px; }
+/* 名称列表头可拖动调宽：右侧 7px 拖拽热区，悬停/拖动显示蓝色竖线 */
+#cargoTable th.th-name { position: relative; }
+#cargoTable .col-handle { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 2; touch-action: none; }
+#cargoTable .col-handle::after { content: ''; position: absolute; top: 2px; bottom: 2px; left: 3px; width: 1px; background: #d9dce0; }
+#cargoTable .col-handle:hover::after, #cargoTable .col-handle.dragging::after { width: 2px; left: 2px; background: #165dff; }
+/* 名称列被固定宽度后：输入框铺满单元格，不再按内容撑宽 */
+#cargoTable.name-fixed .name-input { width: 100% !important; }
 #cargoTable col.c-cat { min-width: 46px; }
 #cargoTable col.c-dim { min-width: 34px; }
 #cargoTable col.c-qty { min-width: 30px; }
@@ -159,7 +166,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
           <col class="c-chk"><col class="c-name"><col class="c-cat"><col class="c-dim"><col class="c-dim"><col class="c-dim">
           <col class="c-qty"><col class="c-color"><col class="c-wt"><col class="c-chk"><col class="c-chk"><col class="c-del">
         </colgroup>
-        <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th title="单件毛重(kg)，可不填">毛重</th><th>必装</th><th>圆柱</th><th></th></tr></thead>
+        <thead><tr><th>显示</th><th class="th-name">名称<span class="col-handle" id="nameColHandle" title="拖动调整名称列宽，双击恢复按内容自适应"></span></th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th title="单件毛重(kg)，可不填">毛重</th><th>必装</th><th>圆柱</th><th></th></tr></thead>
         <tbody id="cargoBody"></tbody>
       </table>
       </div>
@@ -909,6 +916,10 @@ class Packer {
     if (lv['木箱'] === 2 && lv['导轨'] === 3) return { ...lv, '托盘': lv['托盘'] ?? 2, '木箱': 3, '导轨': 4 };
     return lv;
   }
+  // 货物清单「名称」列宽：0 = 按内容自适应；用户拖动表头分隔条可固定宽度，宽度存本机
+  const NAME_COL_KEY = 'name_col_w_v1';
+  let nameFixedW = 0;
+  try { const v = +localStorage.getItem(NAME_COL_KEY); if (v > 0) nameFixedW = v; } catch (e) { /* 忽略：用自适应 */ }
   const meshByInst = new Map();
   const unplacedMeshes = new Map(); // 装不下的货物 mesh（放在集装箱外）
 
@@ -1457,6 +1468,59 @@ class Packer {
     // 窗口变窄时把面板收回合法范围，保证 3D 视图不被挤没
     window.addEventListener('resize', () => setPanelWidth($('panel').getBoundingClientRect().width));
   })();
+  // ===== 货物清单「名称」列宽可拖动调整 =====
+  // px<=0 表示恢复"按内容自适应"；固定后输入框铺满单元格，宽度存本机
+  function applyNameColW(px) {
+    const table = $('cargoTable');
+    if (!table) return;
+    const col = table.querySelector('col.c-name');
+    const th = table.querySelector('th.th-name');
+    if (px > 0) {
+      table.classList.add('name-fixed');
+      if (col) col.style.width = px + 'px';
+      if (th) { th.style.width = px + 'px'; th.style.minWidth = px + 'px'; th.style.maxWidth = px + 'px'; }
+      table.querySelectorAll('.name-input').forEach(i => { i.style.width = '100%'; });
+    } else {
+      table.classList.remove('name-fixed');
+      if (col) col.style.width = '1px';
+      if (th) { th.style.width = ''; th.style.minWidth = ''; th.style.maxWidth = ''; }
+      table.querySelectorAll('tbody tr').forEach(tr => { if (tr._fitName) tr._fitName(); });
+    }
+  }
+  (function bindNameColHandle() {
+    const bar = $('nameColHandle'), table = $('cargoTable');
+    if (!bar || !table) return;
+    let dragging = false, startX = 0, startW = 0;
+    bar.addEventListener('pointerdown', e => {
+      dragging = true;
+      startX = e.clientX;
+      startW = bar.parentElement.getBoundingClientRect().width;
+      bar.classList.add('dragging');
+      try { bar.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      e.preventDefault(); e.stopPropagation();
+    });
+    bar.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      nameFixedW = Math.max(48, Math.min(320, Math.round(startW + (e.clientX - startX))));
+      applyNameColW(nameFixedW);
+    });
+    const endDrag = e => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove('dragging');
+      try { bar.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      try { localStorage.setItem(NAME_COL_KEY, String(nameFixedW)); } catch (err) { console.warn('保存名称列宽失败', err); }
+    };
+    bar.addEventListener('pointerup', endDrag);
+    bar.addEventListener('pointercancel', endDrag);
+    // 双击恢复按内容自适应
+    bar.addEventListener('dblclick', () => {
+      nameFixedW = 0;
+      applyNameColW(0);
+      try { localStorage.removeItem(NAME_COL_KEY); } catch (err) { /* 忽略 */ }
+    });
+    if (nameFixedW > 0) applyNameColW(nameFixedW);
+  })();
   // 3D 视角切换
   document.querySelectorAll('.view-btn').forEach(b => b.onclick = () => setView(b.dataset.view));
   $('viewReset').onclick = () => setView('free');
@@ -1508,9 +1572,13 @@ class Packer {
     tr.querySelector('[data-act=del]').onclick = () => { tr.remove(); scheduleAutoSave(); };
     // 名称输入框根据内容自动调整宽度（紧贴内容，不占多余空间）
     const nameIn = tr.querySelector('.name-input');
-    const fitName = () => { nameIn.style.width = Math.max(24, nameIn.value.length * 12 + 10) + 'px'; };
+    const fitName = () => {
+      // 用户拖过名称列宽后，输入框铺满单元格；否则按内容贴合
+      nameIn.style.width = nameFixedW > 0 ? '100%' : Math.max(24, nameIn.value.length * 12 + 10) + 'px';
+    };
     nameIn.addEventListener('input', fitName);
     fitName();
+    tr._fitName = fitName; // 双击表头分隔条恢复自适应时统一重算
     // 勾选圆柱时：默认颜色设为绿色，并把长/宽提示切换为"外径/内径"
     // 注意 querySelectorAll('input') 不含 select，索引为 2=长 3=宽 6=颜色 9=圆柱
     const cylCb = tr.querySelectorAll('input')[9];
