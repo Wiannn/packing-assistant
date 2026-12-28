@@ -164,9 +164,9 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
       <table id="cargoTable">
         <colgroup>
           <col class="c-chk"><col class="c-name"><col class="c-cat"><col class="c-dim"><col class="c-dim"><col class="c-dim">
-          <col class="c-qty"><col class="c-color"><col class="c-wt"><col class="c-chk"><col class="c-chk"><col class="c-del">
+          <col class="c-qty"><col class="c-wt"><col class="c-color"><col class="c-chk"><col class="c-chk"><col class="c-del">
         </colgroup>
-        <thead><tr><th>显示</th><th class="th-name">名称<span class="col-handle" id="nameColHandle" title="拖动调整名称列宽，双击恢复按内容自适应"></span></th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th class="th-wt" title="单件毛重(kg)，可不填">毛重<span class="col-handle" id="wtColHandle" title="拖动调整毛重列宽，双击恢复默认"></span></th><th>必装</th><th>圆柱</th><th></th></tr></thead>
+        <thead><tr><th>显示</th><th class="th-name">名称<span class="col-handle" id="nameColHandle" title="拖动调整名称列宽，双击恢复按内容自适应"></span></th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th class="th-wt" title="单件毛重(kg)，可不填">毛重<span class="col-handle" id="wtColHandle" title="拖动调整毛重列宽，双击恢复默认"></span></th><th>颜色</th><th>必装</th><th>圆柱</th><th></th></tr></thead>
         <tbody id="cargoBody"></tbody>
       </table>
       </div>
@@ -196,9 +196,9 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
           <span id="ocrStatus" class="hint" style="margin-top:0"></span>
         </div>
         <input type="file" id="ocrFile" accept="image/*" multiple hidden>
-        <textarea id="bulkText" placeholder="从 Excel 直接复制粘贴，或用 Tab / 逗号 / 空格分隔。列顺序（末尾毛重可不填，单位 kg）：
-名称  类别  长  宽  高  数量  颜色  必装  圆柱  毛重
-导轨  导轨  600  20  15  40  #0055FF  是  否  260"></textarea>
+        <textarea id="bulkText" placeholder="从 Excel 直接复制粘贴，或用 Tab / 逗号 / 空格分隔。列顺序（毛重可不填，单位 kg）：
+名称  类别  长  宽  高  数量  毛重  颜色  必装  圆柱
+导轨  导轨  600  20  15  40  260  #0055FF  是  否"></textarea>
         <div class="row btns">
           <button id="bulkPreview" class="btn">解析预览</button>
           <button id="bulkAppend" class="btn primary">追加到清单</button>
@@ -1546,8 +1546,8 @@ class Packer {
       const category = inputs[2].value;
       const lIn = +inputs[3].value || 0, wIn = +inputs[4].value || 0, h = +inputs[5].value || 0;
       const qty = Math.max(1, +inputs[6].value || 1);
-      const color = inputs[7].value;
-      const weight = Math.max(0, +((inputs[8] || {}).value) || 0); // 毛重(kg)，留空按 0
+      const weight = Math.max(0, +((inputs[7] || {}).value) || 0); // 毛重(kg)，留空按 0
+      const color = inputs[8].value;
       const mustLoad = inputs[9].checked;
       const isCylinder = inputs[10].checked;
       // 圆柱货物：长=外径、宽=内径（可留空=实心）。装箱占地一律按外径×外径，
@@ -1580,7 +1580,7 @@ class Packer {
     const mustChk = def.mustLoad ? 'checked' : '';
     // 圆柱回填：宽列显示内径（没有内径则留空，表示实心）
     const wInit = def.isCylinder ? (def.innerD || '') : (def.w || '');
-    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="color" value="${c}"></td><td><input type="number" value="${def.weight || 0}" min="0" title="单件毛重(kg)，可不填=0"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><button class="del-btn" data-act="del" title="删除此行">×</button></td>`;
+    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="number" value="${def.weight || 0}" min="0" title="单件毛重(kg)，可不填=0"></td><td><input type="color" value="${c}"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><button class="del-btn" data-act="del" title="删除此行">×</button></td>`;
     tr.querySelector('[data-act=del]').onclick = () => { tr.remove(); scheduleAutoSave(); };
     // 名称输入框根据内容自动调整宽度（紧贴内容，不占多余空间）
     const nameIn = tr.querySelector('.name-input');
@@ -1592,9 +1592,9 @@ class Packer {
     fitName();
     tr._fitName = fitName; // 双击表头分隔条恢复自适应时统一重算
     // 勾选圆柱时：默认颜色设为绿色，并把长/宽提示切换为"外径/内径"
-    // 注意 querySelectorAll('input') 不含 select，索引为 2=长 3=宽 6=颜色 9=圆柱
+    // 注意 querySelectorAll('input') 不含 select，索引为 2=长 3=宽 7=颜色 9=圆柱
     const cylCb = tr.querySelectorAll('input')[9];
-    const colorIn = tr.querySelectorAll('input')[6];
+    const colorIn = tr.querySelectorAll('input')[7];
     const lInEl = tr.querySelectorAll('input')[2];
     const wInEl = tr.querySelectorAll('input')[3];
     const syncCylHint = () => {
@@ -1692,7 +1692,8 @@ class Packer {
         rows.push(row);
         return;
       }
-      const [nameRaw, catRaw, lRaw, wRaw, hRaw, qRaw, colorRaw, mustRaw, cylRaw, wtRaw] = cells;
+      // 列顺序：名称 类别 长 宽 高 数量 毛重 颜色 必装 圆柱
+      const [nameRaw, catRaw, lRaw, wRaw, hRaw, qRaw, wtRaw, colorRaw, mustRaw, cylRaw] = cells;
       const errs = [], warns = [];
       const row = { line: idx + 1, name: nameRaw || '', category: '纸箱', l: 0, w: 0, h: 0, innerD: 0, qty: 1, weight: 0, color: '', mustLoad: false, isCylinder: false, errs, warns };
       if (!nameRaw) { errs.push('缺少名称'); row.name = '货物' + (rows.length + 1); }
@@ -1743,8 +1744,8 @@ class Packer {
       '</tbody></table><div class="hint">共 ' + rows.length + ' 行，可写入 ' + good + ' 行' + (rows.length > good ? '，' + (rows.length - good) + ' 行有错误需修正' : '') +
       (good ? '；同尺寸合并后为 ' + mergeBulkRows(rows.filter(r => !r.errs.length)).length + ' 行' : '') + '</div>';
   }
-  // 同尺寸视为同一行：名称不参与匹配（Pack.No 每行都不同，但尺寸一样就能合并成一行）
-  function bulkKey(d) { return [d.category, d.l, d.h, d.isCylinder ? 1 : 0, d.isCylinder ? (d.innerD || 0) : d.w].join('|'); }
+  // 同尺寸、同毛重视为同一行：名称不参与匹配（Pack.No 每行都不同，但尺寸和毛重一样就能合并成一行）
+  function bulkKey(d) { return [d.category, d.l, d.h, d.isCylinder ? 1 : 0, d.isCylinder ? (d.innerD || 0) : d.w, d.weight || 0].join('|'); }
   // 把解析出来的多行按规格归并：数量相加，名称写成 "首个序号~末个序号"
   function mergeBulkRows(rows) {
     const map = new Map();
