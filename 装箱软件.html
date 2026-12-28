@@ -8,7 +8,14 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; color: #1f2329; background: #f5f6f7; }
 #app { display: flex; height: 100vh; width: 100vw; }
-#panel { width: 560px; min-width: 560px; height: 100%; overflow-y: auto; padding: 10px; background: #fff; border-right: 1px solid #e5e6eb; }
+#panel { width: 560px; min-width: 380px; height: 100%; overflow-y: auto; overflow-x: hidden; padding: 10px; background: #fff; }
+/* 面板与 3D 视图之间可拖动的分隔条：拖动改面板宽度（双击恢复默认 560px） */
+#panelResizer { flex: none; width: 6px; cursor: col-resize; background: #f2f3f5; border-left: 1px solid #e5e6eb; border-right: 1px solid #e5e6eb; position: relative; z-index: 5; touch-action: none; }
+#panelResizer::after { content: ''; position: absolute; top: 50%; left: 1px; width: 2px; height: 46px; margin-top: -23px; border-radius: 1px; background: #c9cdd4; }
+#panelResizer:hover, #panelResizer.dragging { background: #e8f3ff; border-color: #bedaff; }
+#panelResizer:hover::after, #panelResizer.dragging::after { background: #165dff; }
+/* 货物清单过宽时只在表格自己这一块横向滚动，不让整个面板出现横向滚动条 */
+#cargoTableWrap { overflow-x: auto; }
 .block { border: 1px solid #e5e6eb; border-radius: 6px; padding: 10px; margin-bottom: 10px; background: #fafbfc; }
 .block h2 { font-size: 13px; margin-bottom: 8px; color: #1d2129; border-left: 3px solid #165dff; padding-left: 6px; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
@@ -52,7 +59,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
 .chk-cell { text-align: center; vertical-align: middle; }
 .chk-cell input[type=checkbox] { width: auto; }
 .stats { font-size: 12px; color: #4e5969; line-height: 1.7; }
-#viewer { flex: 1; position: relative; background: #e8eaf0; overflow: hidden; }
+#viewer { flex: 1; min-width: 0; position: relative; background: #e8eaf0; overflow: hidden; }
 #three-canvas { display: block; width: 100%; height: 100%; }
 .toolbar { position: absolute; top: 8px; left: 8px; z-index: 10; background: rgba(255,255,255,.85); padding: 4px 10px; border-radius: 4px; }
     .view-btns { margin-left: 10px; display: inline-flex; gap: 4px; align-items: center; }
@@ -146,6 +153,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
         <button id="listSaveAs" class="btn" title="把当前清单另存为新的一套">另存为</button>
         <button id="listDelete" class="btn" title="删除当前选中的清单">删除</button>
       </div>
+      <div id="cargoTableWrap">
       <table id="cargoTable">
         <colgroup>
           <col class="c-chk"><col class="c-name"><col class="c-cat"><col class="c-dim"><col class="c-dim"><col class="c-dim">
@@ -154,6 +162,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
         <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th title="单件毛重(kg)，可不填">毛重</th><th>必装</th><th>圆柱</th><th></th></tr></thead>
         <tbody id="cargoBody"></tbody>
       </table>
+      </div>
       <div class="row btns">
         <button id="addCargo" class="btn">+ 添加货物</button>
         <button id="bulkImport" class="btn">批量录入</button>
@@ -239,6 +248,7 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
       </div>
     </section>
   </aside>
+  <div id="panelResizer" title="拖动调整左侧面板宽度，双击恢复默认宽度"></div>
   <main id="viewer">
     <div class="toolbar">
       <span id="cursorInfo" class="hint">待装箱货物：0 / 已装箱：0</span>
@@ -1364,6 +1374,64 @@ class Packer {
   })();
 
   const $ = id => document.getElementById(id);
+  // ===== 左侧面板宽度可拖动调整 =====
+  // 表头列多，面板太窄会出现横向滚动条；让用户自己拖分隔条加宽，
+  // 同时限制最小宽度（别把表格挤烂）和最大宽度（始终给右侧 3D 视图留出空间，不遮挡箱体渲染）。
+  const PANEL_KEY = 'panel_width_v1';
+  const PANEL_MIN = 380;      // 最窄
+  const PANEL_VIEW_MIN = 320; // 右侧 3D 视图至少保留的宽度
+  function clampPanelW(w) {
+    const vw = window.innerWidth;
+    // 桌面：最窄 380px、最宽 = 视口 - 320px（保证 3D 视图不被挤没）；
+    // 窗口/手机很窄时按比例让步，避免 3D 视图只剩一条缝
+    const minW = Math.min(PANEL_MIN, Math.max(240, vw - 140));
+    const viewMin = Math.min(PANEL_VIEW_MIN, Math.max(120, Math.round(vw * 0.35)));
+    const maxW = Math.max(minW, vw - viewMin);
+    return Math.min(maxW, Math.max(minW, Math.round(w)));
+  }
+  function setPanelWidth(w, save) {
+    const px = clampPanelW(w);
+    const p = $('panel');
+    p.style.width = px + 'px';
+    p.style.minWidth = px + 'px';
+    p.style.maxWidth = px + 'px';
+    if (save) { try { localStorage.setItem(PANEL_KEY, String(px)); } catch (e) { console.warn('保存面板宽度失败', e); } }
+    resize(); // 面板变宽/变窄后同步 3D 画布，避免箱子被拉伸或露白
+  }
+  (function initPanelWidth() {
+    let w = 560;
+    try { const v = +localStorage.getItem(PANEL_KEY); if (v > 0) w = v; } catch (e) { /* 忽略：用默认宽度 */ }
+    setPanelWidth(w);
+  })();
+  (function bindPanelResizer() {
+    const bar = $('panelResizer');
+    if (!bar) return;
+    let dragging = false, startX = 0, startW = 0;
+    bar.addEventListener('pointerdown', e => {
+      dragging = true;
+      startX = e.clientX;
+      startW = $('panel').getBoundingClientRect().width;
+      bar.classList.add('dragging');
+      try { bar.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      e.preventDefault();
+    });
+    bar.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      setPanelWidth(startW + (e.clientX - startX));
+    });
+    const endDrag = e => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove('dragging');
+      try { bar.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      setPanelWidth($('panel').getBoundingClientRect().width, true);
+    };
+    bar.addEventListener('pointerup', endDrag);
+    bar.addEventListener('pointercancel', endDrag);
+    bar.addEventListener('dblclick', () => setPanelWidth(560, true)); // 双击复位
+    // 窗口变窄时把面板收回合法范围，保证 3D 视图不被挤没
+    window.addEventListener('resize', () => setPanelWidth($('panel').getBoundingClientRect().width));
+  })();
   // 3D 视角切换
   document.querySelectorAll('.view-btn').forEach(b => b.onclick = () => setView(b.dataset.view));
   $('viewReset').onclick = () => setView('free');
