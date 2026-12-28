@@ -162,6 +162,17 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
         <button id="multiPack" class="btn">算最少柜数</button>
         <button id="clearBox" class="btn">清空装箱</button>
       </div>
+      <div class="row btns" id="planOptRow">
+        <label class="toggle" title="指定柜型；选「自动」则自动挑选最省的柜型">柜型
+          <select id="planTypeSel" class="list-select" style="max-width:104px"></select>
+        </label>
+        <label class="toggle" title="指定柜数；留空＝自动算最少柜数">柜数
+          <input type="number" id="planCount" min="1" step="1" placeholder="自动" style="width:56px">
+        </label>
+        <label class="toggle" title="每柜毛重上限，超过就不再往该柜装货">限重
+          <input type="number" id="planMaxWt" min="1" step="0.5" value="28" style="width:52px">t
+        </label>
+      </div>
       <div id="planStatus" class="hint"></div>
       <div id="bulkPanel" style="display:none">
         <div class="row btns" style="margin-bottom:6px">
@@ -319,6 +330,8 @@ class Packer {
     // 计算预算：默认是"快速出结果"的小预算；后台精算时传入更大（或 Infinity）的值
     this.maxCandidates = (opts && opts.maxCandidates != null) ? opts.maxCandidates : MAX_CANDIDATES;
     this.maxPackMs = (opts && opts.maxPackMs != null) ? opts.maxPackMs : MAX_PACK_MS;
+    // 单柜毛重上限（kg）：每件货物的 weight 累加不能超过它，超了就不往这一柜里放
+    this.maxKg = (opts && opts.maxKg != null) ? opts.maxKg : Infinity;
     this._evals = 0; this._t0 = Date.now();
   }
   // 仅平面 90° 旋转（长↔宽互换），高保持不变
@@ -384,7 +397,10 @@ class Packer {
       else rest.push(it);
     }
     const cols = []; // {z, w, level, members:[{it,o,y}]}；同列上下叠放、共享 x
+    let barsKg = 0;  // 贴墙纵码的长条件已占毛重
     for (const { it, o } of longs) {
+      // 毛重超限：这一柜到限重了，长条件也改走普通流程（随后同样按限重被挡下，留给下一柜）
+      if (barsKg + Math.max(0, +it.weight || 0) > this.maxKg + 1e-6) { it._wtBlocked = true; rest.push(it); continue; }
       const lv = this.levelOf(it);
       const options = [];
       for (const c of cols) {
@@ -404,6 +420,7 @@ class Packer {
       let col = options[0].col;
       if (col.isNew) { col = { z: col.z, w: o.w, level: lv, members: [] }; cols.push(col); }
       col.members.push({ it, o, y: col.members.reduce((s, m) => s + m.o.h, 0) });
+      barsKg += Math.max(0, +it.weight || 0);
     }
 
     // ---- 枚举每列 x：门口齐平(0) / 深处齐平(L-l)；左右列独立，全组合各跑一遍择优 ----
@@ -473,6 +490,9 @@ class Packer {
     this._deep = totalVol / (this.L * this.W * this.H) >= 0.5;
     const boxes = [];  // 已放 3D 盒子（含 x 区间）
     const placed = [];
+    // 这一柜已占用的毛重：侧墙导轨列先计入，后续逐件累加
+    const kgOf = x => Math.max(0, +x.weight || 0);
+    let curKg = cols.reduce((s, c) => s + c.members.reduce((t, m) => t + kgOf(m.it), 0), 0);
     cols.forEach((c, ci) => {
       const x = assign[ci];
       for (const m of c.members) {
@@ -521,6 +541,8 @@ class Packer {
       for (let i = 0; i < remaining.length; i++) {
         yield; // 每探测一件货物让出一次控制权（生成器驱动时用于分批后台计算）
         const it = remaining[i];
+        // 毛重超限：这一柜装到限重了，剩下的货留给下一柜（标记原因，供"装不进"提示说明）
+        if (curKg + kgOf(it) > this.maxKg + 1e-6) { it._wtBlocked = true; continue; }
         const lv = this.levelOf(it);
         const hit = this._findFillPos(it, boxes, lv);
         if (!hit) continue;
@@ -533,6 +555,7 @@ class Packer {
         });
         remaining.splice(i, 1);
         i--;
+        curKg += kgOf(it);
         progress = true;
       }
       if (!progress) break;
@@ -550,6 +573,7 @@ class Packer {
         for (let i = 0; i < remaining.length; i++) {
           yield;
           const it = remaining[i];
+          if (curKg + kgOf(it) > this.maxKg + 1e-6) { it._wtBlocked = true; continue; }
           const lv2 = this.levelOf(it);
           const hit = this._findFillPos(it, boxes, lv2);
           if (!hit) continue;
@@ -562,6 +586,7 @@ class Packer {
           });
           remaining.splice(i, 1);
           i--;
+          curKg += kgOf(it);
           progress = true;
         }
       }
@@ -2060,6 +2085,7 @@ class Packer {
     try { localStorage.setItem(PRESET_KEY, JSON.stringify(containerPresets)); } catch (e) { console.warn('保存集装箱预设失败', e); }
   }
   function renderPresets() {
+    renderPlanTypeOptions();
     const box = $('presetRow');
     box.innerHTML = '';
     if (!containerPresets.length) {
@@ -2091,6 +2117,7 @@ class Packer {
     $('cW').value = p.L; $('cD').value = p.W; $('cH').value = p.H;
     state.container = { L: p.L, W: p.W, H: p.H };
     buildContainer(); setDragMode(state.mode === 'manual');
+    renderPlanTypeOptions();
     scheduleAutoSave(); refreshUI();
   }
   // 当前尺寸命中的预设（用于统计区显示"实际装箱可用方"）
@@ -2122,6 +2149,7 @@ class Packer {
   $('applyContainer').onclick = () => {
     state.container = { L: +$('cW').value, W: +$('cD').value, H: +$('cH').value };
     buildContainer(); setDragMode(state.mode === 'manual');
+    renderPlanTypeOptions();
     scheduleAutoSave(); refreshUI();
   };
   $('autoPack').onclick = () => {
@@ -2216,6 +2244,29 @@ class Packer {
             : { name: `${state.container.L}×${state.container.W}×${state.container.H}`, ...state.container, usable: null });
     return [...map.values()].sort((a, b) => boxVol(b) - boxVol(a));
   }
+  // 「柜型 / 柜数 / 限重」三个选项：柜数留空＝自动算最少柜数；填了柜数就按指定柜型装这么多柜
+  function renderPlanTypeOptions() {
+    const sel = $('planTypeSel');
+    if (!sel) return;
+    const prev = sel.value;
+    const types = planTypes();
+    const cur = types.find(t => sameDims(t, state.container));
+    sel.innerHTML = `<option value="">自动（当前 ${escHtml(cur ? cur.name : state.container.L + '×' + state.container.W + '×' + state.container.H)}）</option>` +
+      types.map(t => `<option value="${escHtml(t.name)}">${escHtml(t.name)}</option>`).join('');
+    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+  }
+  function planOpts() {
+    const types = planTypes();
+    const cur = types.find(t => sameDims(t, state.container)) || { name: '当前柜型', ...state.container, usable: null };
+    const name = $('planTypeSel') ? $('planTypeSel').value : '';
+    const type = types.find(t => t.name === name) || cur;
+    const cntRaw = ($('planCount') && $('planCount').value || '').trim();
+    const count = cntRaw === '' ? 0 : Math.max(1, Math.floor(+cntRaw || 0));
+    const wtRaw = ($('planMaxWt') && $('planMaxWt').value || '').trim();
+    // 限重单位是吨，装箱算法里用 kg；留空＝不限重
+    const maxKg = wtRaw === '' ? Infinity : Math.max(0, +wtRaw * 1000);
+    return { type, count, maxKg };
+  }
   function cancelBgMulti() {
     if (bgMulti) bgMulti.cancel = true;
     bgMulti = null;
@@ -2223,16 +2274,16 @@ class Packer {
   }
   function clearPlans() {
     if (!state.plans) return;
-    state.plans = null; state.activePlan = 0; state.planRest = [];
+    state.plans = null; state.activePlan = 0; state.planRest = []; state.planMeta = null;
     renderPlanTabs();
   }
-  function* packOneSteps(type, defs) {
-    const pk = new Packer(type.L, type.W, type.H, levelOfItem, { maxCandidates: 12000000, maxPackMs: MULTI_MS });
+  function* packOneSteps(type, defs, maxKg) {
+    const pk = new Packer(type.L, type.W, type.H, levelOfItem, { maxCandidates: 12000000, maxPackMs: MULTI_MS, maxKg });
     const res = yield* pk.packAllSteps(defs);
     return { pk, res };
   }
   // 用某个主柜型做整柜贪心
-  function* planScenarioSteps(defs, work, types, info) {
+  function* planScenarioSteps(defs, work, types, info, maxKg) {
     let rest = defs.slice();
     const plan = [];
     let guard = 0;
@@ -2245,13 +2296,13 @@ class Packer {
       for (const t of smalls.slice(0, 2)) {
         info.msg = `试算 ${t.name} 能否装下剩余 ${itemsCount(rest)} 件…`;
         yield;
-        const r = yield* packOneSteps(t, rest);
+        const r = yield* packOneSteps(t, rest, maxKg);
         if (!r.res.unplaced.length) { chosen = t; out = r; break; }
       }
       if (!out) {
         info.msg = `正在装第 ${plan.length + 1} 柜（${work.name}，待装 ${itemsCount(rest)} 件）…`;
         yield;
-        chosen = work; out = yield* packOneSteps(work, rest);
+        chosen = work; out = yield* packOneSteps(work, rest, maxKg);
       }
       if (!out.res.placed.length) break; // 一件都放不进：剩下的就是装不进去的
       plan.push({ type: chosen, placed: out.res.placed, unplaced: [], pk: out.pk });
@@ -2263,11 +2314,14 @@ class Packer {
   }
   // 末柜回填：把最后一柜的货逐件塞进前面柜子的空隙；末柜空了就少一柜
   // 做成生成器：每试一件就 yield 一次，避免几百件时长时间占住主线程
-  function* tightenPlanSteps(plan, info) {
+  function* tightenPlanSteps(plan, info, wtById, maxKg) {
+    const wOf = p => (wtById && wtById.get(p.baseId)) || 0;
+    const kgCap = (maxKg == null) ? Infinity : maxKg;
     for (let last = plan.length - 1; last >= 1; last--) {
       const tail = plan[last];
       const dests = plan.slice(0, last).map(c => ({
         c,
+        kg: c.placed.reduce((s, q) => s + wOf(q), 0),
         boxes: c.placed.map(p => ({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, level: levelOfItem({ category: p.category }) }))
       }));
       const stay = [];
@@ -2284,6 +2338,8 @@ class Packer {
         const lv = levelOfItem(it);
         let moved = false;
         for (const d of dests) {
+          // 回填也要守住每柜限重，否则收紧柜数会把某一柜压超重
+          if (d.kg + wOf(p) > kgCap + 1e-6) continue;
           const pk = d.c.pk;
           pk.maxPackMs = 800; pk._t0 = Date.now(); pk._evals = 0;
           const hit = pk._findFillPos(it, d.boxes, lv);
@@ -2291,6 +2347,7 @@ class Packer {
           const np = { ...p, x: hit.p.x, y: hit.p.y, z: hit.p.z, l: hit.o.l, w: hit.o.w, h: hit.o.h };
           d.boxes.push({ x: np.x, y: np.y, z: np.z, l: np.l, w: np.w, h: np.h, level: lv });
           d.c.placed.push(np);
+          d.kg += wOf(p);
           moved = true; movedN++; break;
         }
         if (!moved) stay.push(p);
@@ -2301,8 +2358,37 @@ class Packer {
     }
     return plan;
   }
+  // 按用户指定的柜型＋柜数硬装：装够指定柜数，装不下的留在 rest（含超重、超高、空间不足）
+  function* planFixedSteps(defs, type, count, maxKg, info) {
+    let rest = defs.slice();
+    const plan = [];
+    for (let i = 0; i < count && rest.length; i++) {
+      info.msg = `正在装第 ${i + 1}/${count} 柜（${type.name}，待装 ${itemsCount(rest)} 件）…`;
+      yield;
+      const out = yield* packOneSteps(type, rest, maxKg);
+      if (!out.res.placed.length) break; // 这一柜一件都放不进：后面的柜也一样，直接停
+      plan.push({ type, placed: out.res.placed, unplaced: [], pk: out.pk });
+      rest = out.res.unplaced;
+      info.msg = `第 ${plan.length} 柜（${type.name}）装入 ${out.res.placed.length} 件`;
+      yield;
+    }
+    return { plan, rest };
+  }
   function* multiPlanSteps(defs, info) {
+    const opt = planOpts();
     const types = planTypes();
+    const wtById = new Map(defs.map(d => [d.id, d.weight || 0]));
+    const allKg = defs.reduce((s, d) => s + (d.weight || 0) * unitQty(d), 0);
+    // 指定了柜数：柜型、柜数都按用户说的算，只判断"装不装得下 / 超不超重"
+    if (opt.count > 0) {
+      info.msg = `按 ${opt.count} 柜（${opt.type.name}）装货，每柜限重 ${opt.maxKg === Infinity ? '不限' : (opt.maxKg / 1000) + ' t'}…`;
+      yield;
+      const r = yield* planFixedSteps(defs, opt.type, opt.count, opt.maxKg, info);
+      return {
+        plan: r.plan, rest: r.rest, restN: itemsCount(r.rest), work: opt.type,
+        fixed: true, count: opt.count, maxKg: opt.maxKg, allKg
+      };
+    }
     const cur = types.find(t => sameDims(t, state.container)) || { name: '当前柜型', ...state.container, usable: null };
     const works = [cur];
     const big = types[0];
@@ -2314,13 +2400,13 @@ class Packer {
     for (const w of works) {
       info.msg = `按主柜型 ${w.name} 计算…`;
       yield;
-      const r = yield* planScenarioSteps(defs, w, types, info);
-      yield* tightenPlanSteps(r.plan, info);
+      const r = yield* planScenarioSteps(defs, w, types, info, opt.maxKg);
+      yield* tightenPlanSteps(r.plan, info, wtById, opt.maxKg);
       const restN = itemsCount(r.rest);
       // 先比"装不进去的件数"（能装完的优先），再比柜数。
       // 否则会出现"10 个 20GP 但剩 36 件"打败"11 个 40HC 只剩 9 件"的荒唐结果。
       if (!best || restN < best.restN || (restN === best.restN && r.plan.length < best.plan.length)) {
-        best = { plan: r.plan, rest: r.rest, restN, work: w };
+        best = { plan: r.plan, rest: r.rest, restN, work: w, fixed: false, maxKg: opt.maxKg, allKg };
       }
     }
     return best;
@@ -2350,8 +2436,29 @@ class Packer {
     }
     state.plans = best.plan.map((c, i) => ({ type: c.type, placed: c.placed, unplaced: [], name: `柜${i + 1}` }));
     state.planRest = best.rest || [];
+    state.planMeta = { fixed: !!best.fixed, count: best.count || 0, maxKg: best.maxKg, allKg: best.allKg || 0 };
     const restN = itemsCount(state.planRest);
-    $('planStatus').textContent = `共需 ${state.plans.length} 柜` + (restN ? `，另有 ${restN} 件装不进任何柜（见最后一柜右侧）` : '');
+    const meta = state.planMeta;
+    const limKg = isFinite(meta.maxKg) ? meta.maxKg : Infinity;
+    let msg;
+    if (meta.fixed) {
+      msg = restN
+        ? `按 ${meta.count} 柜（${state.plans[0].type.name}）装不完：已装 ${state.plans.length} 柜，另有 ${restN} 件装不进（原因见下方）`
+        : (meta.count > state.plans.length
+            ? `按 ${meta.count} 柜核算：货量只需 ${state.plans.length} 柜就装完，可少订 ${meta.count - state.plans.length} 柜`
+            : `${state.plans.length} 柜刚好装完`);
+    } else {
+      msg = `共需 ${state.plans.length} 柜` + (restN ? `，另有 ${restN} 件装不进任何柜（见下方）` : '');
+    }
+    if (isFinite(limKg) && meta.allKg > 0) {
+      const capKg = limKg * (meta.fixed ? meta.count : state.plans.length);
+      if (meta.allKg > capKg + 1) {
+        msg += `；注意：清单总毛重 ${(meta.allKg / 1000).toFixed(2)} t 已超过 ${meta.fixed ? meta.count : state.plans.length} 柜 × ${(limKg / 1000)} t 的限重，按毛重至少需 ${Math.ceil(meta.allKg / limKg)} 柜`;
+      } else {
+        msg += `（每柜限重 ${(limKg / 1000)} t）`;
+      }
+    }
+    $('planStatus').textContent = msg;
     switchPlan(0, true);
   }
   // 切换某个柜：把当前柜的手动改动写回快照，再载入目标柜
@@ -2390,11 +2497,17 @@ class Packer {
       `<button class="btn plan-tab${i === state.activePlan ? ' active' : ''}" data-i="${i}">柜${i + 1}<span class="plan-tab-sub">${p.type.name}</span></button>`).join('');
     $('planTabs').querySelectorAll('.plan-tab').forEach(b => b.onclick = () => switchPlan(+b.dataset.i));
     const wtById = new Map(readCargoRows().map(d => [d.id, d.weight || 0]));
+    const meta = state.planMeta || {};
+    const limKg = isFinite(meta.maxKg) ? meta.maxKg : Infinity;
     const rows = state.plans.map((p, i) => {
       const vol = boxVol(p.type);
       const used = p.placed.reduce((s, q) => s + q.l * q.w * q.h, 0);
       const kg = p.placed.reduce((s, q) => s + (wtById.get(q.baseId) || 0), 0);
-      return `<div class="plan-row${i === state.activePlan ? ' cur' : ''}"><span><b>柜${i + 1}</b> ${p.type.name}</span><span>${p.placed.length} 件 · ${(used / 1e6).toFixed(2)}/${(vol / 1e6).toFixed(2)} m³ · ${(used / vol * 100).toFixed(0)}%${kg > 0 ? ' · ' + kg.toFixed(0) + ' kg' : ''}</span></div>`;
+      const over = kg > limKg + 1e-6;
+      const kgTxt = (kg > 0 || isFinite(limKg))
+        ? `<span style="color:${over ? '#f53f3f' : 'inherit'}"> · 毛重 ${(kg / 1000).toFixed(2)}${isFinite(limKg) ? '/' + (limKg / 1000) : ''} t${over ? '（超重）' : ''}</span>`
+        : '';
+      return `<div class="plan-row${i === state.activePlan ? ' cur' : ''}"><span><b>柜${i + 1}</b> ${p.type.name}</span><span>${p.placed.length} 件 · ${(used / 1e6).toFixed(2)}/${(vol / 1e6).toFixed(2)} m³ · ${(used / vol * 100).toFixed(0)}%${kgTxt}</span></div>`;
     }).join('');
     const mix = {};
     state.plans.forEach(p => { mix[p.type.name] = (mix[p.type.name] || 0) + 1; });
@@ -2402,17 +2515,18 @@ class Packer {
     const restN = itemsCount(state.planRest || []);
     let restHtml = '';
     if (restN) {
-      // 说清"为什么装不下"：超出最大柜型的内部尺寸（高优先，其次长宽怎么转都放不进）
-      const biggest = planTypes()[0];
+      // 说清"为什么装不下"：超出柜型内部尺寸（高优先，其次长宽怎么转都放不进），或该柜已到限重
+      const biggest = (meta.fixed && state.plans[0]) ? state.plans[0].type : planTypes()[0];
       const mg = new Map();
       (state.planRest || []).forEach(d => {
         let why = '空间不足';
         if (d.h > biggest.H + 1e-6) why = `超高（柜内高 ${biggest.H}）`;
         else if (!((d.l <= biggest.L && d.w <= biggest.W) || (d.w <= biggest.L && d.l <= biggest.W))) why = `长宽超限（柜内 ${biggest.L}×${biggest.W}）`;
+        else if (d._wtBlocked && isFinite(limKg)) why = `超重（每柜 ${(limKg / 1000)} t 已装满）`;
         const k = `${d.l}×${d.w}×${d.h}｜${why}`;
         mg.set(k, (mg.get(k) || 0) + unitQty(d));
       });
-      restHtml = `<div style="color:#f53f3f;margin-top:4px">装不进任何柜：${restN} 件` +
+      restHtml = `<div style="color:#f53f3f;margin-top:4px">装不进：${restN} 件` +
         [...mg.entries()].slice(0, 4).map(([k, c]) => `<br>· ${k.split('｜')[0]} ×${c} 件 → ${k.split('｜')[1]}`).join('') +
         (mg.size > 4 ? `<br>· 另有 ${mg.size - 4} 种规格` : '') + '</div>';
     }
@@ -2420,13 +2534,27 @@ class Packer {
     const totalUsed = state.plans.reduce((s, p) => s + p.placed.reduce((t, q) => t + q.l * q.w * q.h, 0), 0);
     const totalKg = state.plans.reduce((s, p) => s + p.placed.reduce((t, q) => t + (wtById.get(q.baseId) || 0), 0), 0);
     const allN = totalN + itemsCount(state.planRest || []);
-    $('planSummary').innerHTML = `<div class="plan-total">最少 <b>${state.plans.length}</b> 柜：${mixTxt}` +
+    const title = meta.fixed
+      ? `按 ${meta.count} 柜核算，已装 <b>${state.plans.length}</b> 柜：${mixTxt}`
+      : `最少 <b>${state.plans.length}</b> 柜：${mixTxt}`;
+    $('planSummary').innerHTML = `<div class="plan-total">${title}` +
       `<br><span class="hint" style="margin:0">已装 ${totalN} / ${allN} 件 · ${(totalUsed / 1e6).toFixed(1)} m³` +
       (totalKg > 0 ? ` · 总毛重 ${(totalKg / 1000).toFixed(2)} t` : '') + `</span></div>${rows}${restHtml}`;
   }
   $('multiPack').onclick = () => {
     const defs = readCargoRows().filter(d => d.enabled !== false);
     if (!defs.length) { alert('没有勾选"显示"的货物，无法计算'); return; }
+    renderPlanTypeOptions();
+    const opt = planOpts();
+    // 指定柜数时先核对毛重：总毛重超过「柜数 × 每柜限重」就提前提醒
+    if (opt.count > 0 && isFinite(opt.maxKg) && opt.maxKg > 0) {
+      const allKg = defs.reduce((s, d) => s + (d.weight || 0) * (d.qty || 1), 0);
+      const capKg = opt.maxKg * opt.count;
+      if (allKg > capKg + 1) {
+        const need = Math.ceil(allKg / opt.maxKg);
+        if (!confirm(`清单总毛重 ${(allKg / 1000).toFixed(2)} t，超过 ${opt.count} 柜 × ${(opt.maxKg / 1000)} t = ${(capKg / 1000).toFixed(2)} t 的限重。\n按毛重至少需要 ${need} 柜。\n仍按 ${opt.count} 柜计算吗？（会有一部分货物装不进去）`)) return;
+      }
+    }
     cancelBgPack(); cancelBgMulti();
     clearPlans();
     const info = { msg: '准备中…' };
@@ -2531,7 +2659,12 @@ class Packer {
     const listKg = defs.reduce((s, d) => s + (d.weight || 0) * (d.qty || 1), 0);
     const wtById = new Map(defs.map(d => [d.id, d.weight || 0]));
     const placedKg = state.placed.reduce((s, p) => s + (wtById.get(p.baseId) || 0), 0);
-    let statsHtml = `容器容积：${(volC / 1e6).toFixed(2)} m³<br>实际装箱可用方：${usable != null ? usable + ' m³' : '—（自定义尺寸）'}<br>清单体积：${(listVol / 1e6).toFixed(2)} m³<br>清单毛重：${listKg.toFixed(1)} kg<br>已装箱数：${state.placed.length} 件<br>已装体积：${(used / 1e6).toFixed(2)} m³<br>已装毛重：${placedKg.toFixed(1)} kg<br>空间利用率：<b>${rate}%</b>`;
+    // 单柜限重：装柜时按「限重」输入框判断，超了明确标红提示需要分柜
+    const limTxt = ($('planMaxWt') && ($('planMaxWt').value || '').trim() !== '') ? Math.max(0, +$('planMaxWt').value) * 1000 : null;
+    const overKg = limTxt != null && placedKg > limTxt + 1;
+    const kgLine = `<br>已装毛重：${placedKg.toFixed(1)} kg` +
+      (overKg ? `<span style="color:#f53f3f">（超 ${(limTxt / 1000)} t 限重，需分柜）</span>` : '');
+    let statsHtml = `容器容积：${(volC / 1e6).toFixed(2)} m³<br>实际装箱可用方：${usable != null ? usable + ' m³' : '—（自定义尺寸）'}<br>清单体积：${(listVol / 1e6).toFixed(2)} m³<br>清单毛重：${listKg.toFixed(1)} kg<br>已装箱数：${state.placed.length} 件<br>已装体积：${(used / 1e6).toFixed(2)} m³${kgLine}<br>空间利用率：<b>${rate}%</b>`;
     if (state.unplaced && state.unplaced.length > 0) {
       const unplacedVol = state.unplaced.reduce((s, it) => s + it.l * it.w * it.h, 0);
       statsHtml += `<br><span style="color:#f53f3f">未装入：${state.unplaced.length} 件（${(unplacedVol / 1e6).toFixed(2)} m³），见集装箱右侧</span>`;
