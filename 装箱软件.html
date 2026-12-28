@@ -204,6 +204,11 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
     </section>
     <section class="block">
       <h2>堆叠规则（承重等级）</h2>
+      <div class="row btns" style="margin-top:0">
+        <label class="toggle" title="勾选后整份清单的货物只能铺在地面一层、不允许任何叠放；优先级高于下面的承重等级规则">
+          <input type="checkbox" id="flatOnly"> 全部平铺，禁止叠放（优先于承重等级）
+        </label>
+      </div>
       <div class="row" id="levelRules"></div>
       <p class="hint">规则：货物 A 能叠在货物 B 上 ⟺ B 的承重等级 ≥ A 的等级；地面可放任何货物。<br>默认：纸箱=1，托盘=2，木箱=3，导轨=4 → 纸箱可叠所有；托盘可叠托盘/木箱/导轨；木箱可叠木箱/导轨（木箱不能叠在托盘上）；导轨只能落地或叠导轨。</p>
     </section>
@@ -342,6 +347,8 @@ class Packer {
     this.maxPackMs = (opts && opts.maxPackMs != null) ? opts.maxPackMs : MAX_PACK_MS;
     // 单柜毛重上限（kg）：每件货物的 weight 累加不能超过它，超了就不往这一柜里放
     this.maxKg = (opts && opts.maxKg != null) ? opts.maxKg : Infinity;
+    // 全部平铺：整份清单只铺地面一层，禁止任何叠放（优先级高于承重等级）
+    this.noStack = !!(opts && opts.noStack);
     this._evals = 0; this._t0 = Date.now();
   }
   // 仅平面 90° 旋转（长↔宽互换），高保持不变
@@ -364,6 +371,7 @@ class Packer {
   }
   // 底面矩形 [x,x+l]×[z,z+w] 在高度 y 必须被承重等级足够的顶面覆盖 ≥ MIN_SUPPORT（地面除外）
   _supported3D(b, boxes, level) {
+    if (this.noStack) return b.y <= 1e-6; // 全部平铺：只能放地面，任何叠放都不允许
     if (b.y <= 1e-6) return true; // 地面
     const sups = [];
     for (const u of boxes) {
@@ -402,7 +410,8 @@ class Packer {
     const longs = [], rest = [];
     for (const it of flat) {
       const o = it.l >= it.w ? { l: it.l, w: it.w, h: it.h } : { l: it.w, w: it.l, h: it.h };
-      const isBar = o.l > this.W + 1e-6 && o.l >= 3 * o.w && o.l <= this.L + 1e-6;
+      // 全部平铺时贴墙纵码会上下叠，直接走普通流程（全部落地面）
+      const isBar = !this.noStack && o.l > this.W + 1e-6 && o.l >= 3 * o.w && o.l <= this.L + 1e-6;
       if (isBar) longs.push({ it, o });
       else rest.push(it);
     }
@@ -771,7 +780,8 @@ class Packer {
     for (const o of orients) { if (o.l > maxL) maxL = o.l; if (o.w > maxW) maxW = o.w; }
     const ySet = new Set([0]);
     for (const u of boxes) ySet.add(u.y + u.h);
-    const ys = [...ySet].filter(v => v + h <= H + 1e-6).sort((a, b) => a - b); // 低层优先
+    // 全部平铺：只考虑地面这一层，不再生成上层候选位
+    const ys = this.noStack ? [0] : [...ySet].filter(v => v + h <= H + 1e-6).sort((a, b) => a - b); // 低层优先
     // 先按高度层收集候选位（每层的支撑区域、边界面各不相同），再统一按
     // "最深处优先 → 同深度低层优先 → 贴左" 的次序试位：
     // 实际装柜是从最里面开始堆，堆满再往门口推进，空余只留在靠门处。
@@ -1157,6 +1167,7 @@ class Packer {
   // 手动模式：离地货物底面被承重等级足够的货物覆盖 ≥ MIN_SUPPORT 即视为稳定，否则视为悬空
   function hasFullXZSupport(item, exceptInstanceId) {
     if (item.y <= 1e-6) return true;
+    if (flatOnlyOn()) return false; // 全部平铺：手动拖放也不允许叠到别的货上
     const lv = levelOfItem(item);
     const sups = [];
     for (const p of state.placed) {
@@ -1177,13 +1188,16 @@ class Packer {
     if (item.y + item.h > H + 1e-6) return null;
     const lv = levelOfItem(item);
     // 收集所有支撑面：地面(0) + 承重等级足够货物的顶面（XZ 投影有重叠即作为候选支撑面）
+    // 全部平铺时只认地面，货物一律落到地面
     const supports = [0];
-    for (const p of state.placed) {
-      if (p.instanceId === item.instanceId) continue;
-      if (levelOfItem(p) < lv) continue; // 承重等级不足，不能支撑
-      const xz = item.x < p.x + p.l - 1e-6 && item.x + item.l > p.x + 1e-6 &&
-                item.z < p.z + p.w - 1e-6 && item.z + item.w > p.z + 1e-6;
-      if (xz) supports.push(p.y + p.h);
+    if (!flatOnlyOn()) {
+      for (const p of state.placed) {
+        if (p.instanceId === item.instanceId) continue;
+        if (levelOfItem(p) < lv) continue; // 承重等级不足，不能支撑
+        const xz = item.x < p.x + p.l - 1e-6 && item.x + item.l > p.x + 1e-6 &&
+                  item.z < p.z + p.w - 1e-6 && item.z + item.w > p.z + 1e-6;
+        if (xz) supports.push(p.y + p.h);
+      }
     }
     // 只保留不高于当前 Y 的支撑面（向下落），从高到低排序
     const cands = [...new Set(supports)].filter(y => y <= item.y + 1e-6).sort((a, b) => b - a);
@@ -1374,6 +1388,17 @@ class Packer {
   })();
 
   const $ = id => document.getElementById(id);
+  // 「全部平铺，禁止叠放」：按整份清单生效，优先级高于承重等级
+  function flatOnlyOn() { const el = $('flatOnly'); return !!(el && el.checked); }
+  (function initFlatOnly() {
+    const el = $('flatOnly');
+    if (!el) return;
+    try { el.checked = localStorage.getItem('flat_only_v1') === '1'; } catch (e) { /* 忽略 */ }
+    el.addEventListener('change', () => {
+      try { localStorage.setItem('flat_only_v1', el.checked ? '1' : '0'); } catch (e) { console.warn('保存平铺选项失败', e); }
+      refreshUI();
+    });
+  })();
   // ===== 左侧面板宽度可拖动调整 =====
   // 表头列多，面板太窄会出现横向滚动条；让用户自己拖分隔条加宽，
   // 同时限制最小宽度（别把表格挤烂）和最大宽度（始终给右侧 3D 视图留出空间，不遮挡箱体渲染）。
@@ -2228,7 +2253,7 @@ class Packer {
     cancelBgPack(); cancelBgMulti(); clearPlans();
     // ===== 第一阶段：小预算快速算出结果，立即渲染（点击后马上有反馈，界面即刻可用）=====
     const tPack0 = Date.now();
-    const fast = new Packer(state.container.L, state.container.W, state.container.H, levelOfItem);
+    const fast = new Packer(state.container.L, state.container.W, state.container.H, levelOfItem, { noStack: flatOnlyOn() });
     const r0 = fast.packAll(defs);
     state.placed = toPlaced(r0.placed);
     state.unplaced = r0.unplaced;
@@ -2247,7 +2272,7 @@ class Packer {
     bgPackStatus = `后台优化中…（快速方案已装入 ${fastCount} 件，界面可继续操作）`;
     refreshUI();
     const fine = new Packer(state.container.L, state.container.W, state.container.H, levelOfItem,
-                            { maxCandidates: Infinity, maxPackMs: 30000 });
+                            { maxCandidates: Infinity, maxPackMs: 30000, noStack: flatOnlyOn() });
     const task = { gen: fine.packAllSteps(defs), cancel: false, fastCount };
     bgPack = task;
     setTimeout(() => driveBgPack(task), 0);
@@ -2346,7 +2371,7 @@ class Packer {
     renderPlanTabs();
   }
   function* packOneSteps(type, defs, maxKg) {
-    const pk = new Packer(type.L, type.W, type.H, levelOfItem, { maxCandidates: 12000000, maxPackMs: MULTI_MS, maxKg });
+    const pk = new Packer(type.L, type.W, type.H, levelOfItem, { maxCandidates: 12000000, maxPackMs: MULTI_MS, maxKg, noStack: flatOnlyOn() });
     const res = yield* pk.packAllSteps(defs);
     return { pk, res };
   }
@@ -2739,6 +2764,7 @@ class Packer {
     }
     if (bgPackStatus) statsHtml += `<br><span style="color:#165dff">${bgPackStatus}</span>`;
     if (state.importHint) statsHtml += `<br><span style="color:#ff7d00">已载入方案文件中的布局；点「自动装箱」可按防偏载规则（前后 + 左右居中）重新排列</span>`;
+    if (flatOnlyOn()) statsHtml += `<br><span style="color:#ff7d00">已开启「全部平铺，禁止叠放」：所有货物只铺地面一层（优先于承重等级）</span>`;
     if (state.plans) statsHtml += `<br><span style="color:#165dff">多柜方案：当前显示 柜${state.activePlan + 1} / 共 ${state.plans.length} 柜（${state.plans[state.activePlan].type.name}）</span>`;
     $('stats').innerHTML = statsHtml;
     const placedCount = {};
