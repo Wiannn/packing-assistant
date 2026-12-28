@@ -149,9 +149,9 @@ input[type=text], input[type=color] { padding: 3px 6px; border: 1px solid #d9dce
       <table id="cargoTable">
         <colgroup>
           <col class="c-chk"><col class="c-name"><col class="c-cat"><col class="c-dim"><col class="c-dim"><col class="c-dim">
-          <col class="c-qty"><col class="c-color"><col class="c-chk"><col class="c-chk"><col class="c-wt"><col class="c-del">
+          <col class="c-qty"><col class="c-color"><col class="c-wt"><col class="c-chk"><col class="c-chk"><col class="c-del">
         </colgroup>
-        <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th>必装</th><th>圆柱</th><th title="单件毛重(kg)，可不填">毛重</th><th></th></tr></thead>
+        <thead><tr><th>显示</th><th>名称</th><th>类别</th><th>长</th><th>宽</th><th>高</th><th>数量</th><th>颜色</th><th title="单件毛重(kg)，可不填">毛重</th><th>必装</th><th>圆柱</th><th></th></tr></thead>
         <tbody id="cargoBody"></tbody>
       </table>
       <div class="row btns">
@@ -1378,9 +1378,9 @@ class Packer {
       const lIn = +inputs[3].value || 0, wIn = +inputs[4].value || 0, h = +inputs[5].value || 0;
       const qty = Math.max(1, +inputs[6].value || 1);
       const color = inputs[7].value;
-      const mustLoad = inputs[8].checked;
-      const isCylinder = inputs[9].checked;
-      const weight = Math.max(0, +((inputs[10] || {}).value) || 0); // 毛重(kg)，留空按 0
+      const weight = Math.max(0, +((inputs[8] || {}).value) || 0); // 毛重(kg)，留空按 0
+      const mustLoad = inputs[9].checked;
+      const isCylinder = inputs[10].checked;
       // 圆柱货物：长=外径、宽=内径（可留空=实心）。装箱占地一律按外径×外径，
       // 内径只用于 3D 镂空渲染，不参与碰撞/支撑计算
       const innerD = isCylinder && wIn > 0 && wIn < lIn ? wIn : 0;
@@ -1411,7 +1411,7 @@ class Packer {
     const mustChk = def.mustLoad ? 'checked' : '';
     // 圆柱回填：宽列显示内径（没有内径则留空，表示实心）
     const wInit = def.isCylinder ? (def.innerD || '') : (def.w || '');
-    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="color" value="${c}"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><input type="number" value="${def.weight || 0}" min="0" title="单件毛重(kg)，可不填=0"></td><td><button class="del-btn" data-act="del" title="删除此行">×</button></td>`;
+    tr.innerHTML = `<td class="chk-cell"><input type="checkbox" ${visChk} title="取消勾选=自动装箱时不考虑此货物"></td><td><input type="text" value="${name}" class="name-input"></td><td><select>${catOpts}</select></td><td><input type="number" value="${def.l || ''}"></td><td><input type="number" value="${wInit}"></td><td><input type="number" value="${def.h || ''}"></td><td><input type="number" value="${def.qty || 1}" min="1"></td><td><input type="color" value="${c}"></td><td><input type="number" value="${def.weight || 0}" min="0" title="单件毛重(kg)，可不填=0"></td><td class="chk-cell"><input type="checkbox" ${mustChk} title="勾选=优先安排装箱（如导轨等必须装走的货物）；超长件会自动贴侧墙顺长边纵码"></td><td class="chk-cell"><input type="checkbox" ${cylChk} title="勾选=圆柱体：长填外径、宽填内径（留空为实心）；碰撞仍按外径方形包围盒"></td><td><button class="del-btn" data-act="del" title="删除此行">×</button></td>`;
     tr.querySelector('[data-act=del]').onclick = () => { tr.remove(); scheduleAutoSave(); };
     // 名称输入框根据内容自动调整宽度（紧贴内容，不占多余空间）
     const nameIn = tr.querySelector('.name-input');
@@ -1419,8 +1419,8 @@ class Packer {
     nameIn.addEventListener('input', fitName);
     fitName();
     // 勾选圆柱时：默认颜色设为绿色，并把长/宽提示切换为"外径/内径"
-    // 注意 querySelectorAll('input') 不含 select，索引为 2=长 3=宽 6=颜色 8=圆柱
-    const cylCb = tr.querySelectorAll('input')[8];
+    // 注意 querySelectorAll('input') 不含 select，索引为 2=长 3=宽 6=颜色 9=圆柱
+    const cylCb = tr.querySelectorAll('input')[9];
     const colorIn = tr.querySelectorAll('input')[6];
     const lInEl = tr.querySelectorAll('input')[2];
     const wInEl = tr.querySelectorAll('input')[3];
